@@ -1,0 +1,170 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function staff() {
+      return request.auth != null &&
+        request.auth.token.email_verified == true && get(/databases/$(database)/documents/operators/$(request.auth.token.email.lower())).data.active == true;
+    }
+    function farmPublisher() {
+      return request.auth != null && request.auth.uid == 'porci-dispatch-v1' &&
+        request.auth.token.get('farmPublisher', false) == true;
+    }
+    match /operators/{email} {
+      allow get: if request.auth != null && request.auth.token.email_verified == true && request.auth.token.email.lower() == email;
+    }
+    match /dispatches/{id} {
+      allow get: if farmPublisher() || staff();
+      allow list: if staff();
+      allow create: if (farmPublisher() || staff()) && validDispatch(id, request.resource.data);
+      allow update: if staff() && !('arrivedAt' in resource.data) &&
+        resource.data.get('farmStatus','disponible') != 'anulada' && !resource.data.get('closed',false) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['arrivedAt','arrivedBy']) &&
+        request.resource.data.arrivedAt == request.time && request.resource.data.arrivedBy == request.auth.uid;
+      allow update: if staff() &&
+        ((request.resource.data.diff(resource.data).affectedKeys().hasOnly(['closed','closedAt']) &&
+          request.resource.data.closed is bool) ||
+         (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['farmStatus','farmUpdatedAt','detalleEnvio']) &&
+          validFarmState(request.resource.data) &&
+          request.resource.data.farmUpdatedAt > resource.data.get('farmUpdatedAt', -1)));
+    }
+    function validFarmState(d) {
+      return d.farmStatus in ['disponible','anulada'] && d.farmUpdatedAt is int && d.farmUpdatedAt >= 0 &&
+        (!('detalleEnvio' in d) || (d.detalleEnvio is list && d.detalleEnvio.size() <= 200));
+    }
+    function validDispatch(id, d) {
+      return d.keys().hasOnly(['version','tipo','sistemaOrigen','destino','idSalida','folio','fechaSalida',
+          'origenes','cantidadCerdos','pesoTotalEnPieLb','costoGranjaTotalGTQ','observacion','operator','importedAt','farmStatus','farmUpdatedAt','detalleEnvio']) &&
+        ((!('farmStatus' in d) && !('farmUpdatedAt' in d) && !('detalleEnvio' in d)) || (staff() && validFarmState(d))) &&
+        d.version == 1 && d.tipo == 'salida_a_destace' && d.sistemaOrigen == 'porci-control' &&
+        d.destino == 'don-guerra-meat-house' && d.idSalida == id &&
+        id.matches('[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}') &&
+        d.folio.matches('DG-[0-9]{4}-[0-9]{4}') && d.fechaSalida.matches('[0-9]{4}-[0-9]{2}-[0-9]{2}') &&
+        d.cantidadCerdos is int && d.cantidadCerdos > 0 && d.origenes is list && d.origenes.size() > 0 &&
+        (d.pesoTotalEnPieLb == null || (d.pesoTotalEnPieLb is number && d.pesoTotalEnPieLb >= 0)) &&
+        (d.costoGranjaTotalGTQ == null || (d.costoGranjaTotalGTQ is number && d.costoGranjaTotalGTQ >= 0)) &&
+        d.observacion is string && d.observacion.size() <= 300 &&
+        d.importedAt == request.time && d.operator == request.auth.uid &&
+        getAfter(/databases/$(database)/documents/dispatchFolios/$(d.folio)).data.idSalida == id;
+    }
+    match /dispatchFolios/{folio} {
+      allow get: if farmPublisher() || staff();
+      allow create: if (farmPublisher() || staff()) && request.resource.data.keys().hasOnly(['idSalida']) &&
+        getAfter(/databases/$(database)/documents/dispatches/$(request.resource.data.idSalida)).data.folio == folio;
+    }
+    function validIntake(i) {
+      return i.keys().hasOnly(['folio','animal','supplier','presentation','documentRef','receivedDate',
+          'weightLb','costGTQ','notes','closed','closedAt','createdAt','operator']) &&
+        i.keys().hasAll(['folio','animal','supplier','presentation','receivedDate','closed','createdAt','operator']) &&
+        i.folio is string && i.folio.size() > 0 && i.folio.size() <= 50 &&
+        i.animal in ['Res','Cerdo'] &&
+        i.supplier is string && i.supplier.size() > 0 && i.supplier.size() <= 80 &&
+        i.presentation in ['En canal','Media canal','Cuartos','Cortes empacados'] &&
+        (!('documentRef' in i) || (i.documentRef is string && i.documentRef.size() <= 60)) &&
+        i.receivedDate.matches('[0-9]{4}-[0-9]{2}-[0-9]{2}') &&
+        (i.weightLb == null || (i.weightLb is number && i.weightLb > 0)) &&
+        (i.costGTQ == null || (i.costGTQ is number && i.costGTQ >= 0)) &&
+        (!('notes' in i) || (i.notes is string && i.notes.size() <= 300)) &&
+        i.closed is bool;
+    }
+    match /intakes/{id} {
+      allow read: if staff();
+      allow create: if staff() && validIntake(request.resource.data) &&
+        request.resource.data.createdAt == request.time &&
+        request.resource.data.operator == request.auth.uid &&
+        request.resource.data.closed == false;
+      allow update: if staff() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['closed','closedAt','supplier','presentation','documentRef','weightLb','costGTQ','notes']) &&
+        validIntake(request.resource.data);
+    }
+    match /catalog/{id} {
+      allow read: if staff();
+      allow create, update: if staff() &&
+        request.resource.data.keys().hasOnly(['animal','cut','price','shelfDays']) &&
+        request.resource.data.animal in ['Res','Cerdo'] &&
+        request.resource.data.cut is string && request.resource.data.cut.size() > 0 && request.resource.data.cut.size() <= 60 &&
+        request.resource.data.price is number && request.resource.data.price > 0 &&
+        request.resource.data.shelfDays is int && request.resource.data.shelfDays >= 1 && request.resource.data.shelfDays <= 365;
+      allow delete: if staff();
+    }
+    function validPackageOrigin(p) {
+      return !('idSalida' in p && 'idIntake' in p) &&
+        (!('idSalida' in p) || (p.animal == 'Cerdo' &&
+          get(/databases/$(database)/documents/dispatches/$(p.idSalida)).data.folio == p.lot &&
+          get(/databases/$(database)/documents/dispatches/$(p.idSalida)).data.get('farmStatus','disponible') != 'anulada')) &&
+        (!('idIntake' in p) || (
+          get(/databases/$(database)/documents/intakes/$(p.idIntake)).data.folio == p.lot &&
+          get(/databases/$(database)/documents/intakes/$(p.idIntake)).data.animal == p.animal));
+    }
+    function validPackageFields(p) {
+      return p.animal in ['Res','Cerdo'] &&
+        p.cut is string && p.cut.size() > 0 && p.cut.size() <= 60 &&
+        p.lot is string && p.lot.size() > 0 && p.lot.size() <= 50 &&
+        p.expiry.matches('[0-9]{4}-[0-9]{2}-[0-9]{2}') &&
+        p.price is number && p.price > 0 &&
+        p.weight is number && p.weight > 0;
+    }
+    match /packages/{id} {
+      allow update: if staff() && resource.data.sold == true && request.resource.data.sold == false &&
+        !('saleId' in request.resource.data) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['sold','saleId']) &&
+        getAfter(/databases/$(database)/documents/sales/$(resource.data.saleId)).data.voidedAt == request.time &&
+        id in getAfter(/databases/$(database)/documents/sales/$(resource.data.saleId)).data.ids;
+      allow read: if staff();
+      allow create: if staff() && id.matches('[0-9]{8}') &&
+        request.resource.data.keys().hasOnly(['animal','cut','lot','weight','price','expiry','receivedAt','sold','idSalida','idIntake']) &&
+        validPackageOrigin(request.resource.data) &&
+        request.resource.data.keys().hasAll(['animal','cut','lot','weight','price','expiry','receivedAt','sold']) &&
+        validPackageFields(request.resource.data) &&
+        request.resource.data.receivedAt == request.time && request.resource.data.sold == false;
+      allow update: if staff() && !resource.data.sold && (
+        (
+          request.resource.data.sold == true &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['sold','saleId']) &&
+          !exists(/databases/$(database)/documents/sales/$(request.resource.data.saleId)) &&
+          id in getAfter(/databases/$(database)/documents/sales/$(request.resource.data.saleId)).data.ids
+        ) || (
+          request.resource.data.sold == false &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['animal','cut','lot','weight','price','expiry']) &&
+          validPackageFields(request.resource.data) &&
+          validPackageOrigin(request.resource.data) &&
+          (!('idSalida' in resource.data) && !('idIntake' in resource.data) || (
+            request.resource.data.animal == resource.data.animal &&
+            request.resource.data.lot == resource.data.lot
+          ))
+        )
+      );
+      allow delete: if staff() && !resource.data.sold;
+    }
+    match /sales/{id} {
+      allow update: if staff() && !('voidedAt' in resource.data) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['voidedAt']) &&
+        request.resource.data.voidedAt == request.time &&
+        getAfter(/databases/$(database)/documents/saleVoids/$(id)).data.at == request.time;
+      allow read: if staff();
+      allow create: if staff() && request.resource.data.keys().hasOnly(['date','method','ids','total','operator']) &&
+        request.resource.data.operator == request.auth.uid && request.resource.data.date == request.time &&
+        request.resource.data.method in ['Efectivo','Tarjeta','Transferencia'] &&
+        request.resource.data.ids is list && request.resource.data.ids.size() > 0 &&
+        request.resource.data.total is number && request.resource.data.total > 0;
+    }
+    function auditReader() {
+      return request.auth != null && request.auth.uid == 'FQNjXZo4IjaCMsw6aetnE0n0PxL2' &&
+        request.auth.token.firebase.sign_in_provider == 'password' &&
+        request.time.toMillis() < request.auth.token.auth_time * 1000 + 300000;
+    }
+    match /monthlyAudits/{month} {
+      allow read: if auditReader();
+    }
+    match /saleVoids/{id} {
+      allow read: if auditReader();
+      allow create: if staff() && request.resource.data.keys().hasOnly(['at','by','email','reason','items']) &&
+        request.resource.data.at == request.time && request.resource.data.by == request.auth.uid &&
+        request.resource.data.email == request.auth.token.email && request.resource.data.reason is string &&
+        request.resource.data.reason.size() > 0 && request.resource.data.reason.size() <= 200 &&
+        request.resource.data.items is list &&
+        request.resource.data.items.size() == get(/databases/$(database)/documents/sales/$(id)).data.ids.size() &&
+        !('voidedAt' in get(/databases/$(database)/documents/sales/$(id)).data) &&
+        getAfter(/databases/$(database)/documents/sales/$(id)).data.voidedAt == request.time;
+    }
+  }
+}

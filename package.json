@@ -1,0 +1,15 @@
+{
+  "name": "don-guerra-meat-house",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node --watch server.mjs",
+    "start": "node --watch server.mjs",
+    "build": "node server.mjs --build",
+    "auditoria:cerrar": "node integration/monthly-close.mjs",
+    "pack:receiver": "node integration/pack.mjs"
+  },
+  "dependencies": {
+    "firebase": "12.12.1"
+  }
+}

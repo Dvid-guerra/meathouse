@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="es-GT">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#181511"><title>Mostrador · Don Guerra Meat House</title>
+  <link rel="stylesheet" href="./styles.css"><script type="importmap">{"imports":{"firebase/app":"./vendor/firebase-app.js","firebase/auth":"./vendor/firebase-auth.js","firebase/firestore":"./vendor/firebase-firestore.js","https://www.gstatic.com/firebasejs/12.12.1/firebase-app.js":"./vendor/firebase-app.js"}}</script><script type="module" src="./app.js"></script>
+</head>
+<body>
+  <aside class="sidebar">
+    <img class="brand" src="./assets/don-guerra.png" alt="Don Guerra Meat House">
+    <nav aria-label="Navegación principal">
+      <button data-view="Panel"><i data-icon="panel"></i><span>Panel del día</span></button>
+      <button data-view="Inventario"><i data-icon="box"></i><span>Inventario</span></button>
+      <button data-view="Lotes"><i data-icon="layers"></i><span>Lotes</span></button>
+      <button data-view="Caja"><i data-icon="scan"></i><span>Caja</span><span class="nav-badge" id="cartBadge" hidden>0</span></button>
+      <button data-view="Ventas"><i data-icon="ticket"></i><span>Ventas</span></button>
+      <button data-view="Auditoría"><i data-icon="scale"></i><span>Auditoría mensual</span></button>
+    </nav>
+    <div class="account">
+      <small id="mode">Demo local</small>
+      <button id="accountAction">Entrar a la tienda</button>
+      <button id="resetDemo" class="ghost-dark" type="button" hidden>Reiniciar demo</button>
+    </div>
+  </aside>
+  <main>
+    <header class="top">
+      <span>Mostrador <b>/</b> <strong id="crumb">Panel del día</strong></span>
+      <span id="connection" role="status">Cargando…</span>
+    </header>
+    <div class="workspace">
+      <div id="access" hidden></div>
+      <div id="shop">
+        <section id="hero">
+          <div><p id="eyebrow"></p><h1></h1><p id="intro"></p></div>
+          <div class="hero-actions">
+            <button id="openCatalog" hidden>Catálogo de cortes</button>
+            <button id="startIntake" hidden>＋ Ingreso de proveedor</button>
+            <button id="startImport" hidden>Importar salida de granja</button>
+            <button id="receive" class="gold">＋ Recibir paquete</button>
+          </div>
+        </section>
+        <div id="metrics" aria-label="Indicadores"></div>
+        <div id="overview"></div>
+        <section id="monthlyAudit" class="panel" hidden>
+          <form id="auditGate">
+            <h2>Acceso a la auditoría</h2>
+            <label>Contraseña de auditoría<input name="password" type="password" required autocomplete="off"></label>
+            <button class="gold" type="submit">Abrir auditoría</button>
+            <button id="resetAuditKey" type="button">Establecer o recuperar contraseña</button>
+            <p id="auditMessage" role="status"></p>
+          </form>
+          <div class="section-head" id="auditControls" hidden><label for="auditMonth">Mes del informe</label><select id="auditMonth"></select><button id="lockAudit">Bloquear</button></div>
+          <div id="auditBody"></div>
+        </section>
+        <section id="farmConnection" class="panel" hidden>
+          <h2>Porci Control</h2><p id="farmStatus" role="status"></p>
+          <button type="button" id="farmConnect">Conectar granja</button>
+        </section>
+        <section class="panel dispatch-detail" id="dispatchDetail" hidden></section>
+        <section class="panel" id="pendingFarm" hidden></section>
+        <section class="panel sales-summary" id="salesSummary" hidden></section>
+        <div id="stage">
+          <section class="panel" id="records" hidden>
+            <div class="section-head"><h2 id="heading"></h2><span id="count"></span></div>
+            <div id="filters">
+              <input id="search" aria-label="Buscar" type="search" placeholder="Buscar corte, lote o código…">
+              <select id="species" aria-label="Especie"><option value="">Todas las especies</option><option>Res</option><option>Cerdo</option></select>
+              <select id="expiryFilter" aria-label="Vencimiento" hidden>
+                <option value="">Todos los estados</option>
+                <option value="urgent">Vencidos y por vencer</option>
+                <option value="ok">Vigentes</option>
+              </select>
+              <div id="salesScope" class="segmented" hidden>
+                <button type="button" data-scope="today" aria-pressed="true">Hoy</button>
+                <button type="button" data-scope="all" aria-pressed="false">Todo</button>
+              </div>
+            </div>
+            <div id="list" class="scroll"></div>
+          </section>
+          <section id="ticket" class="panel" hidden></section>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <div id="toast" role="status" aria-live="polite" hidden></div>
+
+  <dialog id="dispatchDialog">
+    <form id="dispatchForm">
+      <h2>Importar salida de granja</h2>
+      <p class="dialog-sub">Sube el archivo JSON exportado desde Porci Control para iniciar la recepción y trazabilidad.</p>
+      <label>Archivo JSON de Porci Control<input type="file" id="dispatchFile" accept=".json,application/json" required></label>
+      <div id="dispatchPreview"></div>
+      <p role="alert" id="dispatchError"></p>
+      <footer><button type="button" data-close="dispatchDialog">Cancelar</button><button id="confirmImport" class="gold" disabled>Abrir recepción</button></footer>
+    </form>
+  </dialog>
+
+  <dialog id="intakeDialog">
+    <form id="intakeForm">
+      <h2>Ingreso de proveedor</h2>
+      <p class="dialog-sub">Registra una compra de res o cerdo externo para controlar folio, rendimiento en cortes y margen.</p>
+      <div class="pair">
+        <label>Especie
+          <select name="animal">
+            <option value="Res">Res</option>
+            <option value="Cerdo">Cerdo</option>
+          </select>
+        </label>
+        <label>Folio de recepción<input required name="folio" maxlength="50" placeholder="RES-2026-0001"></label>
+      </div>
+      <label>Proveedor / rastro / ganadero<input required name="supplier" maxlength="80" placeholder="Ej. Ganadera Santa Clara"></label>
+      <div class="pair">
+        <label>Presentación
+          <select name="presentation">
+            <option>En canal</option>
+            <option selected>Media canal</option>
+            <option>Cuartos</option>
+            <option>Cortes empacados</option>
+          </select>
+        </label>
+        <label>Fecha de ingreso<input required type="date" name="receivedDate"></label>
+      </div>
+      <div class="pair">
+        <label>Peso comprado (lb)<input type="number" name="weightLb" min=".01" max="99999" step=".01" placeholder="Opcional"></label>
+        <label>Costo total (Q)<input type="number" name="costGTQ" min="0" max="999999" step=".01" placeholder="Opcional"></label>
+      </div>
+      <div class="pair">
+        <label>Factura o guía<input name="documentRef" maxlength="60" placeholder="Ej. FAC-4821"></label>
+        <label>Observación<input name="notes" maxlength="300" placeholder="Ej. Maduración, corral, notas"></label>
+      </div>
+      <p role="alert" id="intakeError"></p>
+      <footer>
+        <button type="button" data-close="intakeDialog">Cancelar</button>
+        <button type="submit" id="saveIntake" class="gold">Crear y abrir recepción</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <dialog id="catalogDialog" class="dialog-wide">
+    <div class="section-head">
+      <div>
+        <h2>Catálogo de cortes y precios</h2>
+        <p class="dialog-sub">Al elegir un corte en recepción se precargan automáticamente su precio/lb y los días de vida útil.</p>
+      </div>
+      <button type="button" class="icon-btn" data-close="catalogDialog" aria-label="Cerrar">×</button>
+    </div>
+    <form id="catalogForm" class="catalog-form">
+      <select name="animal" aria-label="Especie"><option>Cerdo</option><option>Res</option></select>
+      <input required name="cut" maxlength="60" placeholder="Nombre del corte" autocomplete="off">
+      <input required name="price" type="number" min=".01" max="9999" step=".01" placeholder="Precio Q/lb">
+      <input required name="shelfDays" type="number" min="1" max="365" step="1" placeholder="Días útil" value="4">
+      <button type="submit" class="gold">Guardar</button>
+    </form>
+    <p role="alert" id="catalogError"></p>
+    <div id="catalogList" class="scroll catalog-scroll"></div>
+    <footer>
+      <button type="button" data-close="catalogDialog">Listo</button>
+    </footer>
+  </dialog>
+
+  <dialog id="entry">
+    <form id="form">
+      <div class="section-head" style="margin-bottom:8px">
+        <h2 id="entryTitle">Recibir paquete</h2>
+        <button type="button" class="text-btn btn-sm" id="entryManageCatalog">Editar precios</button>
+      </div>
+      <div class="pair">
+        <label>Especie<select name="animal"><option>Cerdo</option><option>Res</option></select></label>
+        <label>Vencimiento<input required type="date" name="expiry"></label>
+      </div>
+      <div class="cut-pills" id="cutQuickPicks" aria-label="Cortes rápidos"></div>
+      <label>Corte<input required maxlength="60" name="cut" list="cutOptions" placeholder="Ej. Chuleta, Costilla, Lomito" autocomplete="off"></label>
+      <small id="cutHint" class="cut-hint"></small>
+      <datalist id="cutOptions"></datalist>
+      <label>Folio de granja o lote del proveedor<input required name="lot" maxlength="50" placeholder="Ej. DG-018 o RES-2026-0001"></label>
+      <div class="pair">
+        <label>Peso (lb)<input required type="number" name="weight" min=".01" max="9999" step=".01" placeholder="0.00"></label>
+        <label>Precio por libra (Q)<input required type="number" name="price" min=".01" max="9999" step=".01" placeholder="0.00"></label>
+      </div>
+      <div class="entry-preview" id="entryPreview">
+        <span>Importe estimado</span>
+        <strong id="entryTotal">Q 0.00</strong>
+      </div>
+      <div class="batch-bar" id="batchBar" hidden>
+        <span id="batchCount">0 etiquetas en esta tanda</span>
+        <button type="button" class="btn-sm" id="printBatchFromEntry">Imprimir tanda</button>
+      </div>
+      <p role="alert" id="entryError"></p>
+      <footer>
+        <button type="button" data-close="entry">Cancelar</button>
+        <div class="footer-actions">
+          <button type="submit" id="saveAnother" name="mode" value="another">Guardar y otro</button>
+          <button type="submit" id="savePrimary" class="gold" name="mode" value="label">Guardar y etiquetar</button>
+        </div>
+      </footer>
+    </form>
+  </dialog>
+
+  <dialog id="labelDialog">
+    <article id="label"></article>
+    <footer>
+      <button type="button" data-close="labelDialog">Cerrar</button>
+      <button type="button" class="gold" id="printLabel">Imprimir etiqueta</button>
+    </footer>
+  </dialog>
+
+  <dialog id="batchLabelDialog" class="dialog-wide">
+    <div class="section-head">
+      <h2 id="batchLabelTitle">Etiquetas para imprimir</h2>
+      <span id="batchLabelMeta"></span>
+    </div>
+    <div id="batchLabels" class="label-sheet"></div>
+    <footer>
+      <button type="button" data-close="batchLabelDialog">Cerrar</button>
+      <button type="button" class="gold" id="printBatch">Imprimir todas</button>
+    </footer>
+  </dialog>
+
+  <dialog id="receiptDialog">
+    <article id="receipt"></article>
+    <footer>
+      <button type="button" data-close="receiptDialog" id="closeReceipt">Cerrar</button>
+      <button type="button" class="gold" id="printReceipt">Imprimir recibo</button>
+    </footer>
+  </dialog>
+
+  <dialog id="voidDialog">
+    <form id="voidForm">
+      <h2>Anular venta</h2><p id="voidDescription"></p>
+      <label>Motivo de la anulación<input name="reason" maxlength="200" required placeholder="Ej. Venta de prueba"></label>
+      <p>Los paquetes volverán al inventario. La anulación quedará registrada con tu cuenta.</p>
+      <p id="voidError" role="alert"></p>
+      <footer><button type="button" data-close="voidDialog">Cancelar</button><button class="danger" type="submit">Confirmar anulación</button></footer>
+    </form>
+  </dialog>
+  <dialog id="confirmDialog">
+    <form method="dialog" id="confirmForm">
+      <h2 id="confirmTitle">Confirmar acción</h2>
+      <p id="confirmBody"></p>
+      <footer>
+        <button type="button" data-close="confirmDialog">Cancelar</button>
+        <button type="button" id="confirmProceed" class="danger">Confirmar</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <dialog id="verifyDialog" aria-labelledby="verifyTitle">
+    <form id="verifyForm" autocomplete="off">
+      <h2 id="verifyTitle">Verificar con mi enlace</h2>
+      <p>En el correo de Firebase, copia la dirección del enlace de verificación y pégala aquí.</p>
+      <label>Enlace del correo<input id="emailLink" type="url" required autocomplete="off" spellcheck="false"></label>
+      <p id="linkError" role="alert"></p>
+      <footer><button type="button" data-close="verifyDialog">Cancelar</button><button class="gold" type="submit">Verificar correo</button></footer>
+    </form>
+  </dialog>
+
+  <dialog id="farmDialog"><form id="farmForm"><h2>Conectar Porci Control</h2>
+    <p>Ingresa con una cuenta de la granja autorizada para leer las salidas a destace.</p>
+    <label>Correo de la granja<input type="email" name="email" autocomplete="username" required></label>
+    <label>Contraseña<input type="password" name="password" autocomplete="current-password" required></label>
+    <p id="farmError" role="alert"></p><footer><button type="button" data-close="farmDialog">Cancelar</button><button class="gold">Conectar</button></footer>
+  </form></dialog>
+  <dialog id="loginDialog">
+    <form id="loginForm">
+      <h2>Acceso a la tienda</h2>
+      <p>Usa el correo autorizado para trabajar en la nube.</p>
+      <label>Correo<input type="email" required autocomplete="username" name="email"></label>
+      <label>Contraseña<input type="password" required minlength="6" autocomplete="current-password" name="password"></label>
+      <p id="loginError" role="alert"></p>
+      <footer><button type="button" data-close="loginDialog">Cancelar</button><button class="gold">Entrar</button></footer>
+      <button class="text-btn" name="signup" value="yes">Crear mi cuenta y verificar correo</button>
+    </form>
+  </dialog>
+</body></html>
+

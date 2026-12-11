@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "tipo": "salida_a_destace",
+  "sistemaOrigen": "porci-control",
+  "idSalida": "b81d7c40-2e55-4a16-8f93-6d0ab7c25e18",
+  "folio": "DG-2026-0002",
+  "fechaSalida": "2026-12-08",
+  "destino": "don-guerra-meat-house",
+  "origenes": [
+    { "referencia": "lote_c4_2026", "nombre": "Corral 4", "cantidadCerdos": 3 },
+    { "referencia": "lote_c5_2026", "nombre": "Corral 5", "cantidadCerdos": 1 }
+  ],
+  "cantidadCerdos": 4,
+  "pesoTotalEnPieLb": null,
+  "costoGranjaTotalGTQ": null,
+  "observacion": ""
+}
