@@ -1,11 +1,14 @@
-import {sum, pounds, money, amount, dateKey, expiryInfo, lotMetrics, shipmentProgress} from "./store.js";
+import {sum, pounds, money, amount, dateKey, expiryInfo, lotMetrics, shipmentProgress, packageCode} from "./store.js";
 import {barcode} from "./barcode.js";
 
 export const esc = value => String(value??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 
-export function auditView(r, status) {
+const reference = (p,id) => [packageCode(p),"#"+id].filter(Boolean).join(" · ");
+
+export function auditView(r, status, detail) {
   const when = iso => new Intl.DateTimeFormat("es-GT",{dateStyle:"short",timeStyle:"short",timeZone:"America/Guatemala"}).format(new Date(iso));
-  const reversals = (r.voids || []).map(v => '<tr><td>'+esc(v.id)+'<small>'+esc(v.ids.join(", "))+'</small></td><td>'+esc(when(v.date))+'</td><td>'+esc(when(v.at))+'</td><td>'+esc(v.email)+'</td><td>'+esc(v.reason)+'</td><td>'+esc(v.method)+'</td><td>'+money(v.total)+'</td></tr>');
+  const reversals = (r.voids || []).map(v => '<tr><td>'+esc(v.id)+'<small>'+esc((v.references || v.ids).join(", "))+'</small></td><td>'+esc(when(v.date))+'</td><td>'+esc(when(v.at))+'</td><td>'+esc(v.email)+'</td><td>'+esc(v.reason)+'</td><td>'+esc(v.method)+'</td><td>'+money(v.total)+'</td></tr>');
+  const soldRows = (detail || []).map(p=>'<tr><td>'+esc(when(p.date))+'</td><td>'+esc(p.cut)+'</td><td>'+esc(p.reference)+'</td><td>'+money(p.amount)+'</td></tr>');
   const formatDate = iso => new Intl.DateTimeFormat("es-GT",{dateStyle:"long",timeZone:"UTC"}).format(new Date(iso+"T12:00:00Z"));
   const lotRows = r.lots.map(l => '<tr><td>'+esc(l.folio)+'</td><td>'+ (l.liveLb == null ? "Sin pesaje" : pounds(l.liveLb))+
     '</td><td>'+pounds(l.packedLb)+'</td><td>'+(l.liveLb > 0 ? (100*l.packedLb/l.liveLb).toFixed(1)+"%" : "—")+
@@ -16,6 +19,7 @@ export function auditView(r, status) {
     '<div><span>Ingresos a inventario</span><strong>'+pounds(r.receivedLb)+'</strong><small>'+r.received+' paquetes registrados</small></div>'+
     '<div><span>Existencia al corte</span><strong>'+pounds(r.stockLb)+'</strong><small>'+r.stock+' paquetes disponibles</small></div></div>'+
     '<h2>Ventas por medio de pago</h2><div class="scroll">'+table(["Medio de pago","Cobrado"],r.payments.map(p=>'<tr><td>'+esc(p.method)+'</td><td>'+money(p.total)+'</td></tr>'),"Sin cobros durante el período.")+'</div>'+
+    (soldRows.length ? '<details><summary>Paquetes vendidos al cierre ('+soldRows.length+')</summary><div class="scroll">'+table(["Venta","Corte","Identificador y código","Importe"],soldRows)+'</div></details>' : '')+
     '<h2>Ventas anuladas en el mes</h2><div class="scroll">'+table(["Venta y paquetes","Fecha de venta","Anulada el","Cuenta que anuló","Motivo","Medio","Importe"],reversals,"Sin anulaciones en este período.")+'</div>'+
     '<h2>Rendimiento de la granja</h2><p>De las ventas del mes, '+money(r.farmSales)+' corresponden a folios de Porci Control. El rendimiento compara las libras empacadas hasta el corte con el peso en pie de cada lote.</p>'+
     '<div class="scroll">'+table(["Folio","Peso en pie","Empacado al corte","Rendimiento","Ventas del mes","Costo de granja","Saldo sobre costo"],lotRows,"Sin recepciones, pesajes ni ventas de la granja durante el período.")+'</div>'+
@@ -105,7 +109,7 @@ export function dashboard(available, sales, allPacks = available) {
   const soon = available.slice().sort((a,b)=>a.expiry.localeCompare(b.expiry)).slice(0,5);
   const urgentCount = available.filter(p=>["expired","today","soon"].includes(expiryInfo(p.expiry).state)).length;
   const dates = soon.map(p=>
-    '<div class="row row-interactive"><div><b>'+esc(p.cut)+'</b><small>'+esc(p.animal)+' · '+esc(p.lot)+' · #'+esc(p.id)+' · '+pounds(p.weight)+'</small></div><div class="row-right">'+expiryBadge(p.expiry)+'<button class="btn-sm" data-quick-sell="'+esc(p.id)+'" title="Enviar a Caja">Cobrar</button></div></div>'
+    '<div class="row row-interactive"><div><b>'+esc(p.cut)+'</b><small>'+esc(p.animal)+' · '+esc(packageCode(p)||p.lot)+' · #'+esc(p.id)+' · '+pounds(p.weight)+'</small></div><div class="row-right">'+expiryBadge(p.expiry)+'<button class="btn-sm" data-quick-sell="'+esc(p.id)+'" title="Enviar a Caja">Cobrar</button></div></div>'
   ).join('');
 
   return '<div class="dashboard-grid">'+
@@ -124,7 +128,7 @@ export function describeSaleItems(sale, allPacks = []) {
   const counts = new Map();
   for (const c of cuts) counts.set(c, (counts.get(c) || 0) + 1);
   const summary = [...counts.entries()].map(([cut, n]) => n > 1 ? `${cut} ×${n}` : cut).join(", ");
-  return {title: summary, sub: sale.ids.map(id => "#" + id).join(", ")};
+  return {title: summary, sub: sale.ids.map(id => reference(byId.get(id),id)).join(", ")};
 }
 
 export function salesSummary(sales, scope = "today") {
@@ -279,7 +283,7 @@ export function packageTable(items, isCaja, cart, canEdit = true) {
       items.map(p => {
         const inCart = cart.includes(p.id);
         return '<tr class="'+(inCart?'in-cart':'')+'" data-row-pack="'+esc(p.id)+'">'+
-          '<td><b>'+esc(p.cut)+'</b><small>'+esc(p.animal)+' · #'+esc(p.id)+' · '+esc(p.lot)+'</small></td>'+
+          '<td><b>'+esc(p.cut)+'</b><small>'+esc(p.animal)+' · #'+esc(p.id)+' · '+esc(packageCode(p)||p.lot)+'</small></td>'+
           '<td>'+expiryBadge(p.expiry, p.sold)+'</td>'+
           '<td class="num">'+pounds(p.weight)+'<small>'+money(p.price)+'/lb</small></td>'+
           '<td class="num"><b>'+money(amount(p))+'</b></td>'+
@@ -301,7 +305,7 @@ export function packageTable(items, isCaja, cart, canEdit = true) {
           '</div>';
       return '<tr'+rowCls+'>'+
         '<td><b>'+esc(p.cut)+'</b><small>'+esc(p.animal)+'</small></td>'+
-        '<td>#'+esc(p.id)+'<small>'+esc(p.lot)+'</small></td>'+
+        '<td><b>'+esc(packageCode(p)||p.lot)+'</b><small>#'+esc(p.id)+'</small></td>'+
         '<td>'+expiryBadge(p.expiry, p.sold)+'</td>'+
         '<td class="num">'+pounds(p.weight)+'<small>'+money(p.price)+'/lb</small></td>'+
         '<td class="num"><b>'+money(amount(p))+'</b></td>'+
@@ -314,11 +318,12 @@ export function packageTable(items, isCaja, cart, canEdit = true) {
 export function catalogTable(catalog) {
   const sorted = [...catalog].sort((a,b) => a.animal.localeCompare(b.animal) || a.cut.localeCompare(b.cut));
   return table(
-    ["Especie","Corte",{label:"Precio / lb",num:true},{label:"Vida útil",num:true},""],
+    ["Especie","Corte","Siglas",{label:"Precio / lb",num:true},{label:"Vida útil",num:true},""],
     sorted.map(c =>
       '<tr>'+
         '<td><span class="badge badge-neutral">'+esc(c.animal)+'</span></td>'+
         '<td><b>'+esc(c.cut)+'</b></td>'+
+        '<td>'+esc(c.abbr)+'</td>'+
         '<td class="num"><b>'+money(c.price)+'</b></td>'+
         '<td class="num">'+esc(c.shelfDays)+' '+(Number(c.shelfDays)===1?'día':'días')+'</td>'+
         '<td class="num"><div class="row-actions">'+
@@ -345,7 +350,7 @@ export function cartPanel(selected, cart, method, cashInput, busy, blocked) {
     const p = selected[i];
     const isExp = p && expiryInfo(p.expiry).state === "expired";
     return '<div class="ticket-row">'+
-      '<div class="ticket-item"><b>'+esc(p?.cut||"Paquete")+'</b><small>#'+esc(id)+(p?' · '+pounds(p.weight)+' × '+money(p.price):'')+(p?.sold?' · <span class="text-danger">Ya vendido</span>':'')+(isExp?' · <span class="text-danger">Vencido</span>':'')+'</small></div>'+
+      '<div class="ticket-item"><b>'+esc(p?.cut||"Paquete")+'</b><small>'+esc(reference(p,id))+(p?' · '+pounds(p.weight)+' × '+money(p.price):'')+(p?.sold?' · <span class="text-danger">Ya vendido</span>':'')+(isExp?' · <span class="text-danger">Vencido</span>':'')+'</small></div>'+
       '<div class="ticket-right"><b>'+(p?money(amount(p)):"—")+'</b><button class="icon-btn" data-remove="'+esc(id)+'" title="Quitar" aria-label="Quitar paquete">×</button></div>'+
     '</div>';
   }).join('');
@@ -381,14 +386,14 @@ export function labelCard(p) {
     '<div class="label-head"><h2>'+esc(p.cut)+'</h2><span class="label-species">'+esc(p.animal)+'</span></div>'+
     '<div class="label-grid"><div><small>Peso</small><b>'+pounds(p.weight)+'</b></div><div><small>Precio / lb</small><b>'+money(p.price)+'</b></div><div class="label-price"><small>Total</small><strong>'+money(amount(p))+'</strong></div></div>'+
     '<div class="label-meta"><span>Lote: <b>'+esc(p.lot)+'</b></span><span>Vence: <b>'+esc(p.expiry)+'</b></span></div>'+
-    '<div class="label-code">'+barcode(p.id)+'<small>#'+esc(p.id)+'</small></div>';
+    '<div class="label-code">'+(p.tag?'<div class="label-reference"><b>'+esc(packageCode(p))+'</b></div>':'')+barcode(p.id)+'<small>#'+esc(p.id)+'</small></div>';
 }
 
 export function receiptCard(sale, packs = [], cashInfo = null) {
   const byId = new Map(packs.map(p => [p.id, p]));
   const rows = sale.ids.map(id => {
     const p = byId.get(id);
-    return '<div class="rcpt-row"><div><b>'+esc(p?.cut || "Paquete #"+id)+'</b><small>#'+esc(id)+(p ? ' · '+pounds(p.weight)+' × '+money(p.price)+'/lb' : '')+'</small></div><b>'+(p ? money(amount(p)) : '')+'</b></div>';
+    return '<div class="rcpt-row"><div><b>'+esc(p?.cut || "Paquete #"+id)+'</b><small>'+esc(reference(p,id))+(p ? ' · '+pounds(p.weight)+' × '+money(p.price)+'/lb' : '')+'</small></div><b>'+(p ? money(amount(p)) : '')+'</b></div>';
   }).join('');
   const when = new Date(sale.date).toLocaleString("es-GT", {timeZone:"America/Guatemala", dateStyle:"medium", timeStyle:"short"});
   return '<div class="rcpt-head"><b>Don Guerra Meat House</b><small>Comprobante de mostrador</small><small>'+esc(when)+'</small></div>'+

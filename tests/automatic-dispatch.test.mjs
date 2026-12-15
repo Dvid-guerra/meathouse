@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {initializeApp, deleteApp} from "firebase/app";
-import {getFirestore, connectFirestoreEmulator, doc, getDoc, collection, getDocs, setDoc, onSnapshot, serverTimestamp, deleteDoc} from "firebase/firestore";
+import {getFirestore, connectFirestoreEmulator, doc, getDoc, collection, getDocs, setDoc, onSnapshot, serverTimestamp, deleteDoc, writeBatch} from "firebase/firestore";
 import {recordDispatch} from "../dispatch-write.js";
 import {lotTable} from "../views.js";
 
@@ -57,14 +57,27 @@ test("un envío aparece en Lotes y comparte la recepción con la importación ma
   const pack={animal:"Cerdo",lot:input.folio,idSalida:input.idSalida,cut:"Chuleta",weight:1.25,price:35,
     receivedAt:serverTimestamp(),expiry:"2027-01-01",sold:false};
   await assert.rejects(setDoc(doc(writer,"packages","12345678"),pack),denied);
-  await setDoc(doc(operator,"packages","12345678"),pack);
+  const receive = (packageId, number) => {
+    const batch = writeBatch(operator);
+    const tag = {key:"CHULETA",abbr:"CHU",number,series:pack.lot+"-CHU"};
+    if (number===1) {
+      batch.set(doc(operator,"cutCodes",tag.key),{abbr:tag.abbr,locked:true});
+      batch.set(doc(operator,"codeOwners",tag.abbr),{key:tag.key});
+    }
+    batch.set(doc(operator,"packageSeries",tag.series),{packageId,number,updatedAt:serverTimestamp()});
+    batch.set(doc(operator,"packages",packageId),{...pack,tag});
+    return batch.commit();
+  };
+  await assert.rejects(setDoc(doc(operator,"packages","12345678"),pack),denied);
+  await receive("12345678",1);
   const saved=(await getDoc(doc(operator,"packages","12345678"))).data();
   assert.equal(saved.idSalida,input.idSalida);
   await recordDispatch(operator,staff,input,{farmStatus:"anulada",farmUpdatedAt:200});
   await recordDispatch(operator,staff,input,{farmStatus:"disponible",farmUpdatedAt:100});
   assert.equal((await getDoc(doc(operator,"dispatches",input.idSalida))).data().farmStatus,"anulada");
-  await assert.rejects(setDoc(doc(operator,"packages","12345679"),pack),denied);
+  await assert.rejects(receive("12345679",2),denied);
   await recordDispatch(operator,staff,input,{farmStatus:"disponible",farmUpdatedAt:300});
-  await setDoc(doc(operator,"packages","12345679"),pack);
+  await assert.rejects(receive("12345679",3),denied);
+  await receive("12345679",2);
   assert.match(lotTable([saved],[received],[saved]),/1.25 lb/);
 });

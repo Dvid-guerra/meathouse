@@ -5,6 +5,10 @@ service cloud.firestore {
       return request.auth != null &&
         request.auth.token.email_verified == true && get(/databases/$(database)/documents/operators/$(request.auth.token.email.lower())).data.active == true;
     }
+    function inventoryEditor() {
+      return staff() &&
+        get(/databases/$(database)/documents/operators/$(request.auth.token.email.lower())).data.get('editInventory', false) == true;
+    }
     function farmPublisher() {
       return request.auth != null && request.auth.uid == 'porci-dispatch-v1' &&
         request.auth.token.get('farmPublisher', false) == true;
@@ -78,13 +82,55 @@ service cloud.firestore {
     }
     match /catalog/{id} {
       allow read: if staff();
-      allow create, update: if staff() &&
+      allow create, update: if inventoryEditor() &&
         request.resource.data.keys().hasOnly(['animal','cut','price','shelfDays']) &&
         request.resource.data.animal in ['Res','Cerdo'] &&
         request.resource.data.cut is string && request.resource.data.cut.size() > 0 && request.resource.data.cut.size() <= 60 &&
         request.resource.data.price is number && request.resource.data.price > 0 &&
         request.resource.data.shelfDays is int && request.resource.data.shelfDays >= 1 && request.resource.data.shelfDays <= 365;
-      allow delete: if staff();
+      allow delete: if inventoryEditor();
+    }
+    match /cutCodes/{key} {
+      allow read: if staff();
+      function validCode(c) {
+        return c.keys().hasOnly(['abbr','locked']) && key.matches('[A-Z0-9 ]{1,120}') &&
+          c.abbr.matches('[A-Z0-9]{1,8}') && c.locked is bool &&
+          getAfter(/databases/$(database)/documents/codeOwners/$(c.abbr)).data.key == key;
+      }
+      allow create: if staff() && validCode(request.resource.data) &&
+        (request.resource.data.locked || inventoryEditor());
+      allow update: if staff() && !resource.data.locked && validCode(request.resource.data) &&
+        ((request.resource.data.locked && resource.data.abbr == request.resource.data.abbr) ||
+          (inventoryEditor() && (resource.data.abbr == request.resource.data.abbr ||
+            !existsAfter(/databases/$(database)/documents/codeOwners/$(resource.data.abbr)))));
+    }
+    match /codeOwners/{abbr} {
+      allow get: if staff();
+      allow create: if staff() && request.resource.data.keys().hasOnly(['key']) &&
+        abbr.matches('[A-Z0-9]{1,8}') && request.resource.data.key.matches('[A-Z0-9 ]{1,120}') &&
+        getAfter(/databases/$(database)/documents/cutCodes/$(request.resource.data.key)).data.abbr == abbr;
+      allow delete: if inventoryEditor() &&
+        !get(/databases/$(database)/documents/cutCodes/$(resource.data.key)).data.locked &&
+        getAfter(/databases/$(database)/documents/cutCodes/$(resource.data.key)).data.abbr != abbr;
+    }
+    match /packageSeries/{series} {
+      allow get: if staff();
+      function validCounter(c) {
+        let tag = getAfter(/databases/$(database)/documents/packages/$(c.packageId)).data.tag;
+        return c.keys().hasOnly(['packageId','number','updatedAt']) && c.packageId.matches('[0-9]{8}') &&
+          c.updatedAt == request.time && c.number is int && tag.number == c.number && tag.series == series;
+      }
+      allow create: if staff() && request.resource.data.number == 1 && validCounter(request.resource.data);
+      allow update: if staff() && request.resource.data.number == resource.data.number + 1 && validCounter(request.resource.data);
+    }
+    function validTag(p,id) {
+      let t = p.tag;
+      let code = getAfter(/databases/$(database)/documents/cutCodes/$(t.key)).data;
+      let counter = getAfter(/databases/$(database)/documents/packageSeries/$(t.series)).data;
+      return t.keys().hasOnly(['key','abbr','number','series']) && t.number is int && t.number > 0 &&
+        code.locked && code.abbr == t.abbr && t.key.matches('[A-Z0-9 ]{1,120}') &&
+        t.series == p.lot.upper().replace('%','%25').replace('/','%2F') + '-' + t.abbr &&
+        counter.packageId == id && counter.number == t.number && counter.updatedAt == request.time;
     }
     function validPackageOrigin(p) {
       return !('idSalida' in p && 'idIntake' in p) &&
@@ -111,28 +157,24 @@ service cloud.firestore {
         id in getAfter(/databases/$(database)/documents/sales/$(resource.data.saleId)).data.ids;
       allow read: if staff();
       allow create: if staff() && id.matches('[0-9]{8}') &&
-        request.resource.data.keys().hasOnly(['animal','cut','lot','weight','price','expiry','receivedAt','sold','idSalida','idIntake']) &&
+        request.resource.data.keys().hasOnly(['animal','cut','lot','weight','price','expiry','receivedAt','sold','idSalida','idIntake','tag']) &&
+        validTag(request.resource.data,id) &&
         validPackageOrigin(request.resource.data) &&
         request.resource.data.keys().hasAll(['animal','cut','lot','weight','price','expiry','receivedAt','sold']) &&
         validPackageFields(request.resource.data) &&
         request.resource.data.receivedAt == request.time && request.resource.data.sold == false;
-      allow update: if staff() && !resource.data.sold && (
-        (
-          request.resource.data.sold == true &&
-          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['sold','saleId']) &&
-          !exists(/databases/$(database)/documents/sales/$(request.resource.data.saleId)) &&
-          id in getAfter(/databases/$(database)/documents/sales/$(request.resource.data.saleId)).data.ids
-        ) || (
-          request.resource.data.sold == false &&
-          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['animal','cut','lot','weight','price','expiry']) &&
-          validPackageFields(request.resource.data) &&
-          validPackageOrigin(request.resource.data) &&
-          (!('idSalida' in resource.data) && !('idIntake' in resource.data) || (
-            request.resource.data.animal == resource.data.animal &&
-            request.resource.data.lot == resource.data.lot
-          ))
-        )
-      );
+      allow update: if staff() && !resource.data.sold && request.resource.data.sold == true &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['sold','saleId']) &&
+        !exists(/databases/$(database)/documents/sales/$(request.resource.data.saleId)) &&
+        id in getAfter(/databases/$(database)/documents/sales/$(request.resource.data.saleId)).data.ids;
+      allow update: if inventoryEditor() && resource.data.sold == false && request.resource.data.sold == false &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['animal','cut','lot','weight','price','expiry','tag']) &&
+        ((request.resource.data.tag == resource.data.get('tag',null) && request.resource.data.lot.upper() == resource.data.lot.upper()) ||
+          validTag(request.resource.data,id)) &&
+        validPackageFields(request.resource.data) && validPackageOrigin(request.resource.data) &&
+        (!('idSalida' in resource.data) && !('idIntake' in resource.data) || (
+          request.resource.data.animal == resource.data.animal && request.resource.data.lot == resource.data.lot
+        ));
       allow delete: if staff() && !resource.data.sold;
     }
     match /sales/{id} {

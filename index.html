@@ -148,10 +148,12 @@
     <form id="catalogForm" class="catalog-form">
       <select name="animal" aria-label="Especie"><option>Cerdo</option><option>Res</option></select>
       <input required name="cut" maxlength="60" placeholder="Nombre del corte" autocomplete="off">
+      <input required name="abbr" maxlength="8" pattern="[a-zA-Z0-9]{1,8}" placeholder="Siglas" aria-label="Abreviatura" aria-describedby="abbrHint" autocomplete="off">
       <input required name="price" type="number" min=".01" max="9999" step=".01" placeholder="Precio Q/lb">
       <input required name="shelfDays" type="number" min="1" max="365" step="1" placeholder="Días útil" value="4">
       <button type="submit" class="gold">Guardar</button>
     </form>
+    <p id="abbrHint" class="dialog-sub"></p>
     <p role="alert" id="catalogError"></p>
     <div id="catalogList" class="scroll catalog-scroll"></div>
     <footer>

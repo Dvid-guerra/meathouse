@@ -28,7 +28,7 @@ export const COMMON_CUTS = {
   Res: DEFAULT_CATALOG.filter(c => c.animal === "Res").map(c => c.cut)
 };
 
-export const emptyStore = () => ({packs:[], sales:[], dispatches:[], intakes:[], catalog:[]});
+export const emptyStore = () => ({packs:[], sales:[], dispatches:[], intakes:[], catalog:[], codes:{}, series:{}});
 
 const folioKey = value => String(value ?? "").trim().toUpperCase();
 
@@ -53,6 +53,91 @@ export function withFarmOrigin(pack, byFolio) {
 function cutKey(name) {
   return name.trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "")
     .replace(/\s+/g, " ").replace(/([aeiou])s\b/g, "$1");
+}
+
+// The same spelling variants share an abbreviation across species and lots.
+export function codeKey(cut) {
+  const key = cut.trim().toUpperCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"")
+    .replace(/[^A-Z0-9]+/g," ").trim().replace(/\b(COSTILLA|CHULETA|SOLOMITO|LOMO|PIERNA|BRAZUELO)S\b/g,"$1")
+    .replace(/\bCHICHARRONES\b/g,"CHICHARRON");
+  if (!key) throw Error("El corte debe incluir letras o números.");
+  return key === "LOMO DE CABEZ" ? "LOMO DE CABEZA" : key;
+}
+
+const preferredCodes = {
+  "LOMO DE CINTA":"LC", "LOMO DE CABEZA":"LCA", "LOMO DE PIERNA":"LP",
+  CHICHARRON:"CH", CHULETA:"CHU", COSTILLA:"CO", SOLOMITO:"SO",
+  BRAZUELO:"BR", "CARNE MOLIDA":"CM", PIERNA:"PI", TOCINO:"TO"
+};
+
+export function suggestCode(cut, codes = {}) {
+  const key = codeKey(cut);
+  if (codes[key]) return codes[key].abbr;
+  const words = key.split(" ").filter(w=>!["DE","DEL","LA","EL","LOS","LAS","CON","Y"].includes(w));
+  const letters = words.join("") || key.replaceAll(" ","");
+  const base = preferredCodes[key] || (words.length > 1 ? words.map(w=>w[0]).join("") : letters.slice(0,2));
+  const taken = new Set(Object.values(codes).map(c=>c.abbr));
+  for (const [other,abbr] of Object.entries(preferredCodes)) {
+    if (other !== key && !codes[other]) taken.add(abbr);
+  }
+  const prefix = base.slice(0,8);
+  if (!taken.has(prefix)) return prefix;
+  const tail = words.length > 1 ? words.map(w=>w.slice(1)).reverse().join("") : letters.slice(2);
+  for (let i=1; i<=tail.length && prefix.length+i<=8; i++) {
+    const candidate = prefix + tail.slice(0,i);
+    if (!taken.has(candidate)) return candidate;
+  }
+  for (let n=2; n<100000; n++) {
+    const candidate = prefix.slice(0,8-String(n).length)+n;
+    if (!taken.has(candidate)) return candidate;
+  }
+  throw Error("Elegí otra abreviatura para este corte.");
+}
+
+export function registerCode(codes, cut, requested, lock = false) {
+  const key = codeKey(cut);
+  const abbr = requested?.trim().toUpperCase() || suggestCode(cut,codes);
+  if (!/^[A-Z0-9]{1,8}$/.test(abbr)) throw Error("Usá de 1 a 8 letras o números en la abreviatura.");
+  if (codes[key]?.locked && codes[key].abbr !== abbr) throw Error("Esta abreviatura ya está en uso y queda reservada.");
+  if (Object.entries(codes).some(([other,c])=>other!==key && c.abbr===abbr))
+    throw Error("Esa abreviatura ya pertenece a otro corte.");
+  codes[key] = {abbr,locked:lock || Boolean(codes[key]?.locked)};
+  return codes[key];
+}
+
+export function seriesKey(lot,abbr) {
+  return folioKey(lot).replaceAll("%","%25").replaceAll("/","%2F")+"-"+abbr;
+}
+
+export function packageCode(pack) {
+  if (!pack?.tag) return "";
+  return folioKey(pack.lot)+"-"+pack.tag.abbr+"-"+String(pack.tag.number).padStart(2,"0");
+}
+
+export function assignTags(data) {
+  const codes = data.codes ||= {};
+  const series = data.series ||= {};
+  for (const item of activeCatalog(data.catalog)) {
+    if (!codes[codeKey(item.cut)]) registerCode(codes,item.cut,item.abbr);
+  }
+  const pending = [];
+  for (const pack of data.packs) {
+    if (!pack.tag) { pending.push(pack); continue; }
+    const {key,abbr,number} = pack.tag;
+    codes[key] = {abbr,locked:true};
+    const group = seriesKey(pack.lot,abbr);
+    series[group] = Math.max(number,series[group] || 0);
+  }
+  const date = p => String(p.receivedAt || "").replace(/(\d\d:\d\d:\d\d)(?:\.(\d+))?Z$/, (_,time,part="")=>time+"."+part.padEnd(9,"0"));
+  pending.sort((a,b)=>date(a).localeCompare(date(b)) || a.id.localeCompare(b.id));
+  for (const pack of pending) {
+    const {abbr} = registerCode(codes,pack.cut,null,true);
+    const group = seriesKey(pack.lot,abbr);
+    const number = (series[group] || 0)+1;
+    series[group] = number;
+    pack.tag = {key:codeKey(pack.cut),abbr,number,series:group};
+  }
+  return data;
 }
 
 export function shipmentProgress(dispatch, packs) {
@@ -152,7 +237,7 @@ export function checkout(packs, ids, method) {
 const key = "don-guerra-mostrador-v1";
 export function demoData() {
   const saved = localStorage.getItem(key);
-  if (saved) return {...emptyStore(), ...JSON.parse(saved)};
+  if (saved) return assignTags({...emptyStore(), ...JSON.parse(saved)});
   const seeds = [
     ["Costilla","Cerdo",1.45,32,1],["Chuleta","Cerdo",1.35,28,2],["Lomito","Res",2.10,68,7],
     ["Brazuelo","Cerdo",1.80,25,4],["Rib eye","Res",1.25,80,8],["Chuleta","Cerdo",1.20,28,3]
@@ -172,7 +257,7 @@ export function demoData() {
     notes: "Res de pastura, maduración 48 h.",
     closed: false
   };
-  return {
+  return assignTags({
     packs: seeds.map(([cut,animal,weight,price,days],i)=>({
       id:String(1001+i), cut, animal, weight, price, receivedAt:dateKey(),
       lot: animal==="Res" ? resFolio : "DG-018",
@@ -183,7 +268,7 @@ export function demoData() {
     dispatches: [],
     intakes: [demoIntake],
     catalog: DEFAULT_CATALOG.map(c => ({...c}))
-  };
+  });
 }
 
 export function resetDemo() {
@@ -197,6 +282,7 @@ export function updateDemo(change) {
   return navigator.locks.request("don-guerra-demo", () => {
     const latest = demoData();
     change(latest);
+    assignTags(latest);
     localStorage.setItem(key, JSON.stringify(latest));
     return latest;
   });

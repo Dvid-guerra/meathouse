@@ -261,7 +261,11 @@ tbody tr[data-row-pack]{cursor:pointer}
   margin-top:10px;padding:9px 12px;border-radius:7px;background:var(--ok-bg);border:1px solid #b5dec6;color:var(--ok);font-size:13px;font-weight:600;
 }
 .dialog-wide{width:min(680px,95vw)}
-.catalog-form{display:grid;grid-template-columns:105px minmax(140px,1.4fr) 115px 95px auto;gap:8px;margin:12px 0 4px}
+#catalogDialog{width:min(860px,95vw)}
+.catalog-form{display:grid;grid-template-columns:105px minmax(140px,1.4fr) 100px 115px 95px auto;gap:8px;margin:12px 0 4px}
+.catalog-form [name=abbr]{text-transform:uppercase;font-weight:700}
+.catalog-form [readonly]{background:var(--paper,#f5f1e8);cursor:default}
+.label-reference{font-size:16px;letter-spacing:.04em;overflow-wrap:anywhere;margin:6px 0}
 .catalog-scroll{max-height:52vh;margin-top:8px}
 
 .label-sheet{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:12px;max-height:62vh;overflow:auto;padding:2px}
@@ -351,6 +355,7 @@ footer{margin-top:18px}
   #stage.pos-layout #ticket{position:static}
 }
 @media(max-width:960px){
+  .catalog-form{grid-template-columns:1fr 1.5fr 1fr}
   body{grid-template-columns:182px minmax(0,1fr)}
   .metric{padding:12px}
   .metric header{font-size:12px}

@@ -1,8 +1,8 @@
 import {initializeApp, deleteApp} from "firebase/app";
 import {getAuth, initializeAuth, inMemoryPersistence, sendPasswordResetEmail, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, sendEmailVerification, checkActionCode, applyActionCode, signOut} from "firebase/auth";
-import {getFirestore, collection, doc, onSnapshot, getDocsFromServer, runTransaction, serverTimestamp, setDoc, addDoc, updateDoc, deleteDoc, deleteField, terminate} from "firebase/firestore";
+import {getFirestore, collection, doc, onSnapshot, getDocsFromServer, runTransaction, serverTimestamp, addDoc, updateDoc, deleteDoc, deleteField, terminate} from "firebase/firestore";
 import config from "./firebase-web.json" with {type:"json"};
-import {checkout} from "./store.js";
+import {checkout, codeKey, registerCode, seriesKey} from "./store.js";
 
 import {recordDispatch} from "./dispatch-write.js";
 import {readShipmentDetail} from "./dispatch.js";
@@ -102,7 +102,7 @@ export async function refreshUser() {
   return auth.currentUser;
 }
 export function watchShop(update, onError) {
-  const results = {intakes: [], catalog: []};
+  const results = {intakes: [], catalog: [], cutCodes: []};
   const fromCache = {};
   const emit = () => {
     if (results.packages && results.sales && results.dispatches) {
@@ -110,6 +110,7 @@ export function watchShop(update, onError) {
         dispatches: results.dispatches,
         intakes: results.intakes,
         catalog: results.catalog,
+        codes: Object.fromEntries(results.cutCodes.map(row=>[row.id,{abbr:row.abbr,locked:row.locked}])),
         packs: results.packages,
         sales: results.sales.sort((a,b)=>a.date.localeCompare(b.date))
       }, !fromCache.packages && !fromCache.sales && !fromCache.dispatches);
@@ -124,7 +125,7 @@ export function watchShop(update, onError) {
       });
       emit();
     }, onError));
-  const extraStops = ["intakes","catalog"].map(name => onSnapshot(collection(db,name),
+  const extraStops = ["intakes","catalog","cutCodes"].map(name => onSnapshot(collection(db,name),
     snapshot => {
       results[name] = snapshot.docs.map(d => ({...d.data({serverTimestamps:"estimate"}), id:d.id}));
       emit();
@@ -136,7 +137,42 @@ export function watchShop(update, onError) {
   const stops = [...coreStops, ...extraStops];
   return () => stops.forEach(stop=>stop());
 }
-export async function receivePack(pack) {
+// Reserve the name and its inverse in the same transaction as the package or catalog entry.
+async function reserveCode(tx,cut,codes,requested,lock) {
+  const key = codeKey(cut);
+  const ref = doc(db,"cutCodes",key);
+  const existing = (await tx.get(ref)).data();
+  if (existing?.locked && (!requested || requested===existing.abbr)) return {...existing,key};
+  const known = {...codes};
+  if (existing) known[key] = existing;
+  else delete known[key];
+  for (;;) {
+    const code = registerCode(known,cut,requested,lock);
+    const ownerRef = doc(db,"codeOwners",code.abbr);
+    const owner = (await tx.get(ownerRef)).data();
+    if (!owner || owner.key === key) return {...code,key,write:()=>{
+      if (!owner) tx.set(ownerRef,{key});
+      if (existing && existing.abbr !== code.abbr) tx.delete(doc(db,"codeOwners",existing.abbr));
+      tx.set(ref,code);
+    }};
+    if (requested) throw Error("Esa abreviatura ya pertenece a otro corte.");
+    delete known[key];
+    known[owner.key] = {abbr:code.abbr,locked:true};
+  }
+}
+
+async function allocateTag(tx,pack,id,codes) {
+  const reservation = await reserveCode(tx,pack.cut,codes,null,true);
+  const {abbr,key} = reservation;
+  const series = seriesKey(pack.lot,abbr);
+  const counter = doc(db,"packageSeries",series);
+  const number = ((await tx.get(counter)).data()?.number || 0)+1;
+  reservation.write?.();
+  tx.set(counter,{number,packageId:id,updatedAt:serverTimestamp()});
+  return {key,abbr,number,series};
+}
+
+export async function receivePack(pack,codes) {
   for (let i=0;i<5;i++) {
     const id = String(10000000+crypto.getRandomValues(new Uint32Array(1))[0]%90000000);
     const ref = doc(db,"packages",id);
@@ -147,19 +183,30 @@ export async function receivePack(pack) {
         if (!receipt || receipt.folio !== pack.lot || receipt.closed || receipt.farmStatus === "anulada")
           throw Error("La recepción ya no admite paquetes.");
       }
-      tx.set(ref,{...pack,receivedAt:serverTimestamp(),sold:false});
-      return true;
+      const tag = await allocateTag(tx,pack,id,codes);
+      tx.set(ref,{...pack,tag,receivedAt:serverTimestamp(),sold:false});
+      return {...pack,tag,id};
     });
-    if (saved) return {...pack,id};
+    if (saved) return saved;
   }
   throw Error("No se asignó código. Intenta de nuevo.");
 }
-export async function updatePack(id, changes) {
+export async function updatePack(id, changes, codes) {
   const allowed = {};
   for (const field of ["animal","cut","lot","weight","price","expiry"]) {
     if (changes[field] !== undefined) allowed[field] = changes[field];
   }
-  await updateDoc(doc(db,"packages",id), allowed);
+  const ref = doc(db,"packages",id);
+  await runTransaction(db,async tx=>{
+    const current = (await tx.get(ref)).data();
+    if (!current || current.sold) throw Error("Este paquete ya no está disponible.");
+    const next = {...current,...allowed};
+    const tag = current.tag;
+    if (!tag || tag.key !== codeKey(next.cut) || tag.series !== seriesKey(next.lot,tag.abbr)) {
+      const replacement = await allocateTag(tx,next,id,codes);
+      tx.update(ref,{...allowed,tag:replacement});
+    } else tx.update(ref,allowed);
+  });
 }
 export async function deletePack(id) {
   await deleteDoc(doc(db,"packages",id));
@@ -198,10 +245,14 @@ export async function confirmDispatchArrival(idSalida) {
     tx.update(ref,{arrivedAt:serverTimestamp(),arrivedBy:operator});
   });
 }
-export async function saveCatalogCut(item) {
+export async function saveCatalogCut(item,codes) {
   const id = item.id || (item.animal.toLowerCase() + "-" + item.cut.toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"") + "-" + Date.now().toString(36));
   const payload = {animal: item.animal, cut: item.cut, price: Number(item.price), shelfDays: Math.round(Number(item.shelfDays))};
-  await setDoc(doc(db,"catalog",id), payload);
+  await runTransaction(db,async tx=>{
+    const reservation = await reserveCode(tx,item.cut,codes,item.abbr,false);
+    reservation.write?.();
+    tx.set(doc(db,"catalog",id),payload);
+  });
   return {...payload, id};
 }
 export async function deleteCatalogCut(id) {
@@ -229,7 +280,7 @@ export async function voidSale(id, reason) {
     const items = packages.map(snap=>{
       const p = snap.data();
       if (!p?.sold || p.saleId !== id) throw Error("Un paquete ya no corresponde a esta venta.");
-      return {id:snap.id,cut:p.cut,lot:p.lot,animal:p.animal,weight:p.weight,price:p.price,
+      return {id:snap.id,cut:p.cut,lot:p.lot,animal:p.animal,weight:p.weight,price:p.price,tag:p.tag || null,
         idSalida:p.idSalida || null,idIntake:p.idIntake || null};
     });
     const at = serverTimestamp();

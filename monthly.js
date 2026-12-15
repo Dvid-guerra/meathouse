@@ -1,4 +1,4 @@
-import {amount, dateKey, farmFolios, withFarmOrigin} from "./store.js";
+import {amount, dateKey, farmFolios, withFarmOrigin, packageCode} from "./store.js";
 
 export function shiftMonth(month, offset) {
   const [year, number] = month.split("-").map(Number);
@@ -17,7 +17,7 @@ function day(value) {
   return Number.isFinite(date.valueOf()) ? calendar.format(date) : "";
 }
 
-export function monthlyReport(data, month, today = dateKey()) {
+export function monthlyReport(data, month, today = dateKey(), detail) {
   const end = lastDay(month) < today ? lastDay(month) : today;
   const start = month + "-01";
   const within = date => date >= start && date <= end;
@@ -31,6 +31,7 @@ export function monthlyReport(data, month, today = dateKey()) {
   const events = new Map((data.voids || []).map(event=>[event.id,event]));
   const packages = new Map(data.packs.map(p=>[p.id,p]));
   const voids = [];
+  const iso = v => (v?.toDate?.() || new Date(v)).toISOString();
   let soldLb = 0, farmSales = 0;
   let revenue = 0, tickets = 0, soldCount = 0;
   for (const sale of data.sales) {
@@ -41,11 +42,15 @@ export function monthlyReport(data, month, today = dateKey()) {
     const inPeriod = Number(within(date)) - Number(within(reversal));
     const effective = date <= end && (!reversal || reversal > end);
     const originalItems = new Map((event?.items || []).map(p=>[p.id,p]));
+    const references = [];
     for (const id of sale.ids) {
       saleHistory.add(id);
       if (effective) soldAtClose.add(id);
       const raw = originalItems.get(id) || packages.get(id);
+      const reference = [packageCode(raw),"#"+id].filter(Boolean).join(" · ");
+      if (within(reversal)) references.push(reference);
       if (!raw) continue;
+      if (detail && effective && within(date)) detail.push({date:iso(sale.date),reference,cut:raw.cut,amount:amount(raw)});
       const p = withFarmOrigin(raw,byFolio);
       soldLb += p.weight * inPeriod;
       const lot = lots.get(p.idSalida);
@@ -57,8 +62,7 @@ export function monthlyReport(data, month, today = dateKey()) {
       if (within(date) || within(reversal)) lot.active = true;
     }
     if (within(reversal)) {
-      const iso = v => (v?.toDate?.() || new Date(v)).toISOString();
-      voids.push({id:sale.id || sale.date,date:iso(sale.date),at:iso(sale.voidedAt),email:event?.email || "Sin identificar",
+      voids.push({id:sale.id || sale.date,references,date:iso(sale.date),at:iso(sale.voidedAt),email:event?.email || "Sin identificar",
         by:event?.by || "",reason:event?.reason || "Sin detalle",total:sale.total,method:sale.method,ids:sale.ids});
     }
     if (!within(date) && !within(reversal)) continue;

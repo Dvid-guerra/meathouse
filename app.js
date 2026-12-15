@@ -3,6 +3,7 @@ import {dashboard, metrics, dispatchDetail, intakeDetail, pendingFarmInventory, 
 import {readDispatch, alreadyImported} from "./dispatch.js";
 import * as cloud from "./cloud.js";
 import {auditView} from "./views.js";
+import {codeKey, packageCode, registerCode, seriesKey, suggestCode} from "./store.js";
 
 const $ = id => document.getElementById(id);
 const titles = {Panel:"Panel del día",Inventario:"Inventario",Lotes:"Lotes",Caja:"Caja",Ventas:"Ventas",Auditoría:"Auditoría mensual"};
@@ -76,8 +77,19 @@ function navigate(next) {
 }
 
 function getCatalog() {
-  return activeCatalog(data.catalog);
+  return activeCatalog(data.catalog).map(c => ({...c, abbr:suggestCode(c.cut,data.codes)}));
 }
+
+function suggestCatalogCode() {
+  const {cut,abbr} = $("catalogForm").elements;
+  const valid = /[a-z0-9]/i.test(cut.value.normalize("NFD"));
+  abbr.value = valid ? suggestCode(cut.value,data.codes) : "";
+  abbr.readOnly = valid && Boolean(data.codes?.[codeKey(cut.value)]?.locked);
+  $("abbrHint").textContent = abbr.readOnly
+    ? "La abreviatura ya identifica paquetes y queda fija para conservar su historial."
+    : "Puedes cambiar la abreviatura sugerida hasta registrar el primer paquete del corte.";
+}
+$("catalogForm").elements.cut.oninput = suggestCatalogCode;
 
 function populateCuts(animal, selectedCut = "") {
   const cat = getCatalog().filter(c => c.animal === animal);
@@ -126,7 +138,7 @@ function openEntryModal(pack = null, shippedCut = "") {
   $("cutHint").textContent = "";
   const linkedSource = activeDispatch || activeIntake;
   const linked = Boolean(pack ? (pack.idSalida || pack.idIntake) : linkedSource);
-  $("entryTitle").textContent = pack ? "Editar paquete #" + pack.id : "Recibir paquete";
+  $("entryTitle").textContent = pack ? "Editar paquete " + (packageCode(pack) || "#"+pack.id) : "Recibir paquete";
   $("saveAnother").hidden = Boolean(pack || shippedCut);
   $("savePrimary").textContent = pack ? "Guardar cambios" : "Guardar y etiquetar";
   fields.animal.disabled = linked;
@@ -169,6 +181,7 @@ function openIntakeModal() {
 function openCatalogModal() {
   editingCatalogId = null;
   $("catalogForm").reset();
+  suggestCatalogCode();
   $("catalogForm").elements.shelfDays.value = "4";
   $("catalogError").textContent = "";
   renderCatalogList();
@@ -176,7 +189,16 @@ function openCatalogModal() {
 }
 
 function renderCatalogList() {
-  $("catalogList").innerHTML = catalogTable(getCatalog());
+  const catalog = getCatalog();
+  const listed = new Set(catalog.map(c=>c.abbr));
+  const other = new Map();
+  for (const p of data.packs) {
+    if (p.tag && !listed.has(p.tag.abbr)) other.set(p.tag.abbr,p.tag.key);
+  }
+  $("catalogList").innerHTML = catalogTable(catalog) + (other.size
+    ? '<p class="dialog-sub">Otros cortes registrados sin precio de catálogo</p><div class="cut-pills">'+
+      [...other].sort().map(([abbr,key])=>'<span class="badge badge-neutral">'+esc(abbr)+' · '+esc(key.toLowerCase())+'</span>').join("")+'</div>'
+    : "");
 }
 
 function showBatchLabels(packs, title = "Etiquetas para imprimir") {
@@ -255,10 +277,11 @@ async function renderAudit() {
   }).join("");
   picker.value = month;
   const saved = archive.get(month);
-  const report = saved ? JSON.parse(saved.report) : monthlyReport(privateAudit,month);
+  const detail = [];
+  const report = saved ? JSON.parse(saved.report) : monthlyReport(privateAudit,month,dateKey(),detail);
   const status = saved ? (saved.reconstructed ? "Cierre archivado · reconstruido posteriormente" : "Cierre archivado") :
     month === current ? "Mes en curso" : (user ? "Vista provisional · pendiente de archivo" : "Resumen de demostración");
-  $("auditBody").innerHTML = auditView(report,status);
+  $("auditBody").innerHTML = auditView(report,status,detail);
 }
 
 $("auditMonth").addEventListener("change",renderAudit);
@@ -349,7 +372,7 @@ function render() {
   })[view] || "";
 
   $("search").placeholder = isCaja
-    ? "Escanea código o busca corte…"
+    ? "Escanea o escribe el código del paquete…"
     : isVentas
       ? "Buscar por corte, código o medio de pago…"
       : "Buscar corte, lote, proveedor o código…";
@@ -402,7 +425,7 @@ function render() {
     const filteredSales = scoped.filter(s => {
       if (!search) return true;
       const cuts = s.ids.map(id => byId.get(id)?.cut || "").join(" ");
-      return [s.method, ...s.ids, cuts].some(v => String(v).toLowerCase().includes(search));
+      return [s.method, ...s.ids, cuts, ...s.ids.map(id=>packageCode(byId.get(id)))].some(v => String(v).toLowerCase().includes(search));
     });
     $("count").textContent = filteredSales.length + (filteredSales.length === 1 ? " cobro" : " cobros");
     $("list").innerHTML = salesTable([...filteredSales].reverse(), data.packs, !blocked);
@@ -421,7 +444,7 @@ function render() {
       if (expFilter === "urgent" && !isUrgent) return false;
       if (expFilter === "ok" && isUrgent) return false;
     }
-    return [p.id, p.cut, p.lot].some(v => v.toLowerCase().includes(search));
+    return [p.id, p.cut, p.lot, packageCode(p)].some(v => v.toLowerCase().includes(search));
   });
 
   const visibleDispatches = isLotes ? data.dispatches.filter(d =>
@@ -572,6 +595,7 @@ $("catalogForm").onsubmit = async e => {
   const f = new FormData(e.target);
   const item = {
     id: editingCatalogId || undefined,
+    abbr: String(f.get("abbr") || "").trim().toUpperCase(),
     animal: f.get("animal"),
     cut: String(f.get("cut") || "").trim(),
     price: Math.round(Number(f.get("price")) * 100) / 100,
@@ -581,9 +605,10 @@ $("catalogForm").onsubmit = async e => {
   busy = true;
   try {
     if (user) {
-      await cloud.saveCatalogCut(item);
+      await cloud.saveCatalogCut(item,data.codes);
     } else {
       data = await updateDemo(latest => {
+        registerCode(latest.codes,item.cut,item.abbr);
         const list = latest.catalog && latest.catalog.length ? [...latest.catalog] : getCatalog().map(c => ({...c}));
         const existingIdx = list.findIndex(c => (item.id && c.id === item.id) || (c.animal === item.animal && c.cut.toLowerCase() === item.cut.toLowerCase()));
         if (existingIdx >= 0) list[existingIdx] = {...list[existingIdx], ...item, id: list[existingIdx].id};
@@ -594,6 +619,7 @@ $("catalogForm").onsubmit = async e => {
     editingCatalogId = null;
     e.target.reset();
     e.target.elements.shelfDays.value = "4";
+    suggestCatalogCode();
     $("catalogError").textContent = "";
     renderCatalogList();
     if ($("entry").open) populateCuts($("form").elements.animal.value, $("form").elements.cut.value);
@@ -700,6 +726,7 @@ document.addEventListener("click", async event => {
         const f = $("catalogForm").elements;
         f.animal.value = item.animal;
         f.cut.value = item.cut;
+        suggestCatalogCode();
         f.price.value = item.price;
         f.shelfDays.value = item.shelfDays;
         f.price.focus();
@@ -899,7 +926,8 @@ $("search").onkeydown = e => {
   if (e.key !== "Enter" || view !== "Caja" || busy) return;
   const q = e.target.value.trim();
   if (!q) return;
-  const exact = data.packs.find(p => p.id === q && !p.sold);
+  const exact = data.packs.find(p => p.id === q || packageCode(p) === q.toUpperCase());
+  if (exact?.sold) { notice("Ese paquete ya está vendido.", "warn"); return; }
   if (exact) {
     e.target.value = "";
     addPackToCart(exact);
@@ -967,10 +995,13 @@ $("form").onsubmit = async e => {
   try {
     if (editingPack) {
       const targetId = editingPack.id;
-      if (user) await cloud.updatePack(targetId, pack);
+      if (user) await cloud.updatePack(targetId, pack, data.codes);
       else {
         data = await updateDemo(latest => {
-          latest.packs = latest.packs.map(p => p.id === targetId ? {...p, ...pack} : p);
+          const p = latest.packs.find(p=>p.id===targetId);
+          if (!p || p.sold) throw Error("Este paquete ya no está disponible.");
+          if (p.tag && (p.tag.key !== codeKey(pack.cut) || p.tag.series !== seriesKey(pack.lot,p.tag.abbr))) delete p.tag;
+          Object.assign(p,pack);
         });
       }
       editingPack = null;
@@ -978,10 +1009,11 @@ $("form").onsubmit = async e => {
       notice("Paquete #" + targetId + " actualizado.", "success");
     } else {
       let saved;
-      if (user) saved = await cloud.receivePack(pack);
+      if (user) saved = await cloud.receivePack(pack,data.codes);
       else {
         data = await updateDemo(latest => {
-          const id = String(latest.packs.reduce((max, p) => Math.max(max, Number(p.id)), 1000) + 1);
+          latest.lastId = latest.packs.reduce((max, p) => Math.max(max, Number(p.id)), latest.lastId || 1000) + 1;
+          const id = String(latest.lastId);
           saved = {...pack, id, sold:false, receivedAt:new Date().toISOString()};
           latest.packs.unshift(saved);
         });
@@ -991,7 +1023,7 @@ $("form").onsubmit = async e => {
         updateBatchBar();
         form.elements.weight.value = "";
         updateEntryPreview();
-        notice("Paquete #" + saved.id + " guardado (" + saved.cut + "). Listo para el siguiente.", "success");
+        notice(packageCode(saved) + " guardado (" + saved.cut + "). Listo para el siguiente.", "success");
         requestAnimationFrame(() => form.elements.weight.focus());
       } else {
         $("entry").close();
