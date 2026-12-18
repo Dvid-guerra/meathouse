@@ -1,16 +1,18 @@
 import {amount, money, sum, checkout, dateKey, defaultExpiry, expiryInfo, activeCatalog, findCatalogCut, nextIntakeFolio, demoData, updateDemo, resetDemo, emptyStore, withFarmOrigin, farmFolios} from "./store.js";
 import {dashboard, metrics, dispatchDetail, intakeDetail, pendingFarmInventory, lotTable, packageTable, catalogTable, salesSummary, salesTable, cartPanel, labelCard, receiptCard, esc, icon} from "./views.js";
 import {readDispatch, alreadyImported} from "./dispatch.js";
+import {orderInput, changeOrder, orderLineHTML, orderOptions, renderOrders} from "./orders.js";
 import * as cloud from "./cloud.js";
 import {auditView} from "./views.js";
 import {codeKey, packageCode, registerCode, seriesKey, suggestCode} from "./store.js";
 
 const $ = id => document.getElementById(id);
-const titles = {Panel:"Panel del día",Inventario:"Inventario",Lotes:"Lotes",Caja:"Caja",Ventas:"Ventas",Auditoría:"Auditoría mensual"};
+const titles = {Panel:"Panel del día",Inventario:"Inventario",Lotes:"Lotes",Pedidos:"Pedidos",Caja:"Caja",Ventas:"Ventas",Auditoría:"Auditoría mensual"};
 const subtitles = {
   Panel:"Ventas, existencias y vencimientos del mostrador.",
   Inventario:"Consulta, edita y etiqueta los paquetes en existencia.",
   Lotes:"Trazabilidad, rendimiento y margen por folio de granja o proveedor.",
+  Pedidos:"Registra encargos y aparta paquetes de los lotes disponibles.",
   Caja:"Escanea un código o toca un paquete para cobrar al instante.",
   Ventas:"Corte de caja del día e historial de comprobantes.",
   Auditoría:"Cierre del mes de la carnicería y rendimiento de los lotes de Porci Control."
@@ -310,7 +312,7 @@ window.addEventListener("pagehide",lockAudit);
 function render() {
   syncActiveReferences();
   const packs = inventoryPacks();
-  const available = packs.filter(p => !p.sold);
+  const available = packs.filter(p => !p.sold && !p.reservedOrderId);
   const panel = view === "Panel", isCaja = view === "Caja", isVentas = view === "Ventas", isInv = view === "Inventario", isLotes = view === "Lotes";
   const blocked = busy || (user && !synced);
   const activeReception = activeDispatch || activeIntake;
@@ -345,10 +347,13 @@ function render() {
   $("metrics").innerHTML = metrics(available, data.sales);
   $("overview").innerHTML = panel ? dashboard(available, activeSales, data.packs) : "";
 
-  const audit = view === "Auditoría";
+  const audit = view === "Auditoría", isOrders = view === "Pedidos";
+  $("ordersPanel").hidden = !isOrders;
+  $("newOrder").hidden = !isOrders;
+  $("newOrder").disabled = blocked || (user && !data.ordersReady);
   $("monthlyAudit").hidden = !audit;
-  $("metrics").hidden = audit;
-  $("records").hidden = panel || audit;
+  $("metrics").hidden = audit || isOrders;
+  $("records").hidden = panel || audit || isOrders;
   $("ticket").hidden = !isCaja;
   $("stage").classList.toggle("pos-layout", isCaja);
   $("salesSummary").hidden = !isVentas;
@@ -360,7 +365,7 @@ function render() {
   $("farmConnection").hidden=!isLotes || !user || !ready;
   $("startImport").hidden = !isLotes;
   $("startImport").disabled = blocked;
-  $("receive").hidden = isCaja || isVentas || audit;
+  $("receive").hidden = isCaja || isVentas || audit || isOrders;
   $("receive").disabled = blocked || receptionClosed;
   $("receive").title = receptionClosed ? "La recepción está cerrada. Reábrela si deseas agregar más paquetes." : "";
 
@@ -384,6 +389,11 @@ function render() {
   $("salesScope").querySelectorAll("button").forEach(btn => btn.setAttribute("aria-pressed", String(btn.dataset.scope === salesScope)));
 
   $("dispatchDetail").hidden = !activeReception;
+  if (isOrders) {
+    $("pendingFarm").hidden = true;
+    drawOrders();
+    return;
+  }
   if (audit) {
     $("pendingFarm").hidden = true;
     if (ready) renderAudit();
@@ -432,7 +442,7 @@ function render() {
     return;
   }
 
-  const source = isLotes || exactLot || activeReception ? packs : available;
+  const source = isLotes || exactLot || activeReception ? packs : isInv ? packs.filter(p=>!p.sold) : available;
   const items = source.filter(p => {
     if (activeDispatch && p.idSalida !== activeDispatch.idSalida) return false;
     if (activeIntake && p.idIntake !== activeIntake.id) return false;
@@ -492,7 +502,7 @@ function openIntakeReception(intake) {
 }
 
 function addPackToCart(p) {
-  if (!p || p.sold) { notice("Código sin existencias.", "warn"); return; }
+  if (!p || p.sold || p.reservedOrderId) { notice("Código sin existencias.", "warn"); return; }
   if (cart.includes(p.id)) { notice("El paquete #" + p.id + " ya está en la venta.", "warn"); return; }
   cart.push(p.id);
   const exp = expiryInfo(p.expiry).state;
@@ -824,11 +834,11 @@ document.addEventListener("click", async event => {
     }
     else if (b.dataset.edit) {
       const p = inventoryPacks().find(x => x.id === b.dataset.edit);
-      if (p && !p.sold) openEntryModal(p);
+      if (p && !p.sold && !p.reservedOrderId) openEntryModal(p);
     }
     else if (b.dataset.delete) {
       const p = data.packs.find(x => x.id === b.dataset.delete);
-      if (!p || p.sold) return;
+      if (!p || p.sold || p.reservedOrderId) return;
       askConfirm(
         "Eliminar paquete #" + p.id,
         `¿Seguro que deseas eliminar "${p.cut}" (${p.weight.toFixed(2)} lb · Lote ${p.lot})? Esta acción no se puede deshacer.`,
@@ -837,7 +847,7 @@ document.addEventListener("click", async event => {
           busy = true; render();
           try {
             if (user) await cloud.deletePack(p.id);
-            else data = await updateDemo(latest => { latest.packs = latest.packs.filter(x => x.id !== p.id); });
+            else data = await updateDemo(latest => { if(latest.packs.find(x=>x.id===p.id)?.reservedOrderId) throw Error("El paquete está apartado."); latest.packs = latest.packs.filter(x => x.id !== p.id); });
             cart = cart.filter(id => id !== p.id);
             notice("Paquete #" + p.id + " eliminado.", "success");
           } catch(err) { notice(errorText(err), "error"); }
@@ -934,7 +944,7 @@ $("search").onkeydown = e => {
     return;
   }
   const low = q.toLowerCase();
-  const matches = data.packs.filter(p => !p.sold && (!$("species").value || p.animal === $("species").value) && [p.id, p.cut, p.lot].some(v => v.toLowerCase().includes(low)));
+  const matches = data.packs.filter(p => !p.sold && !p.reservedOrderId && (!$("species").value || p.animal === $("species").value) && [p.id, p.cut, p.lot].some(v => v.toLowerCase().includes(low)));
   if (matches.length === 1) {
     e.target.value = "";
     addPackToCart(matches[0]);
@@ -999,7 +1009,7 @@ $("form").onsubmit = async e => {
       else {
         data = await updateDemo(latest => {
           const p = latest.packs.find(p=>p.id===targetId);
-          if (!p || p.sold) throw Error("Este paquete ya no está disponible.");
+          if (!p || p.sold || p.reservedOrderId) throw Error("Este paquete ya no está disponible.");
           if (p.tag && (p.tag.key !== codeKey(pack.cut) || p.tag.series !== seriesKey(pack.lot,p.tag.abbr))) delete p.tag;
           Object.assign(p,pack);
         });
@@ -1105,3 +1115,79 @@ $("farmDialog").onclose=()=>$("farmForm").reset();
 cloud.watchUser(setSession);
 render();
 
+
+function drawOrders() {
+  const root=$("orderList");
+  const picks=new Map([...root.querySelectorAll("select[data-order-picker],select[data-order-payment]")].map(s=>[JSON.stringify(s.dataset),s.value]));
+  root.innerHTML=user&&!data.ordersReady?'<p class="empty">Pedidos aún no disponibles en la nube. Verifica las reglas y la conexión de Firestore.</p>':renderOrders(data,busy||Boolean(user&&!synced),$("orderSearch").value);
+  for(const s of root.querySelectorAll("select[data-order-picker],select[data-order-payment]")) {
+    const old=picks.get(JSON.stringify(s.dataset));
+    if(old&&[...s.options].some(o=>o.value===old))s.value=old;
+  }
+}
+function addOrderLine() {
+  if($("orderLines").children.length<20)$("orderLines").insertAdjacentHTML("beforeend",orderLineHTML());
+}
+const orderForm=$("orderForm");
+function orderDelivery() {
+  const delivery=orderForm.elements.deliveryType.value==="delivery";
+  $("orderAddress").hidden=!delivery;
+  orderForm.elements.address.required=delivery;
+}
+orderForm.elements.deliveryType.onchange=orderDelivery;
+$("newOrder").onclick=()=>{
+  if(busy||user&&(!synced||!data.ordersReady))return;
+  orderForm.reset(); $("orderError").textContent="";
+  orderForm.elements.dueDate.value=dateKey(); $("orderLines").replaceChildren();
+  $("orderCuts").innerHTML=orderOptions(data); addOrderLine(); orderDelivery(); $("orderDialog").showModal();
+};
+$("addOrderLine").onclick=addOrderLine;
+$("orderLines").onclick=e=>{
+  const b=e.target.closest("[data-order-remove]");
+  if(b&&$("orderLines").children.length>1)b.closest(".order-line").remove();
+};
+$("orderSearch").oninput=drawOrders;
+orderForm.onsubmit=async e=>{
+  e.preventDefault();
+  if(busy||user&&(!synced||!data.ordersReady))return;
+  busy=true; orderForm.querySelector('button[type=submit]').disabled=true;
+  try {
+    const raw={...Object.fromEntries(new FormData(orderForm)),lines:[...$("orderLines").children].map(row=>({
+      animal:row.querySelector('[name=animal]').value,cut:row.querySelector('[name=cut]').value,
+      weight:row.querySelector('[name=weight]').value,notes:row.querySelector('[name=lineNotes]').value
+    }))};
+    if(user)await cloud.createOrder(raw);
+    else data=await updateDemo(latest=>{(latest.orders||=[]).push({...orderInput(raw),id:crypto.randomUUID(),createdAt:new Date().toISOString()});});
+    $("orderDialog").close(); notice("Pedido registrado. Ya puedes apartar paquetes.","success");
+  } catch(err){$("orderError").textContent=errorText(err);}
+  finally{busy=false; orderForm.querySelector('button[type=submit]').disabled=false; render();}
+};
+$("orderList").onclick=async e=>{
+  const b=e.target.closest("[data-order-action]");
+  if(!b||busy||user&&(!synced||!data.ordersReady))return;
+  const id=b.dataset.orderId,type=b.dataset.orderAction,index=Number(b.dataset.line);
+  const action={type,index,packageId:b.dataset.packageId};
+  if(type==="reserve"){
+    action.packageId=[...$("orderList").querySelectorAll("[data-order-picker]")].find(s=>s.dataset.orderPicker===id&&Number(s.dataset.line)===index)?.value;
+    if(!action.packageId){notice("Selecciona un paquete.","warn");return;}
+  }
+  if(type==="complete")action.method=[...$("orderList").querySelectorAll("[data-order-payment]")].find(s=>s.dataset.orderPayment===id)?.value;
+  if(type==="cancel"&&!window.confirm("¿Cancelar el pedido y liberar todos los paquetes?"))return;
+  if(type==="complete"&&!window.confirm("¿Registrar el cobro por el peso real de los paquetes apartados?"))return;
+  busy=true;render();
+  try{
+    let sale;
+    if(user)sale=await cloud.applyOrder(id,action);
+    else data=await updateDemo(latest=>{
+      const order=latest.orders.find(o=>o.id===id),saleId=crypto.randomUUID();
+      const result=changeOrder(order,latest.packs,{...action,saleId});
+      Object.assign(order,result.next);
+      for(const p of result.updates)Object.assign(latest.packs.find(x=>x.id===p.id),p);
+      if(result.sale){sale={...result.sale,id:saleId,date:new Date().toISOString()};latest.sales.push(sale);}
+    });
+    if(type==="reserve")cart=cart.filter(x=>x!==action.packageId);
+    notice(type==="complete"?"Pedido cobrado.":type==="cancel"?"Pedido cancelado.":"Reserva actualizada.","success");
+    if(sale)showReceipt({...sale,date:sale.date||new Date().toISOString()});
+  }catch(err){notice(errorText(err),"error");}
+  finally{busy=false;render();}
+};
