@@ -4,6 +4,7 @@ import {getFirestore, collection, doc, onSnapshot, getDocsFromServer, runTransac
 import config from "./firebase-web.json" with {type:"json"};
 import {checkout, codeKey, registerCode, seriesKey} from "./store.js";
 
+import {changeOrder, orderInput} from "./orders.js";
 import {recordDispatch} from "./dispatch-write.js";
 import {readShipmentDetail} from "./dispatch.js";
 const farmConfig = {"projectId":"agroporcina","apiKey":"AIzaSyCA5_C3pPeR4wmcBh_l9KoeYxkK1hYWqeY","authDomain":"agroporcina.firebaseapp.com","appId":"1:801753998722:web:9e16157c0a157662e81b9b"};
@@ -108,6 +109,8 @@ export function watchShop(update, onError) {
     if (results.packages && results.sales && results.dispatches) {
       update({
         dispatches: results.dispatches,
+        orders: results.orders || [],
+        ordersReady: Array.isArray(results.orders) && !fromCache.orders,
         intakes: results.intakes,
         catalog: results.catalog,
         codes: Object.fromEntries(results.cutCodes.map(row=>[row.id,{abbr:row.abbr,locked:row.locked}])),
@@ -125,13 +128,14 @@ export function watchShop(update, onError) {
       });
       emit();
     }, onError));
-  const extraStops = ["intakes","catalog","cutCodes"].map(name => onSnapshot(collection(db,name),
-    snapshot => {
+  const extraStops = ["intakes","catalog","cutCodes","orders"].map(name => onSnapshot(collection(db,name),
+    {includeMetadataChanges:true}, snapshot => {
+      fromCache[name] = snapshot.metadata.fromCache;
       results[name] = snapshot.docs.map(d => ({...d.data({serverTimestamps:"estimate"}), id:d.id}));
       emit();
     }, error => {
       // Graceful fallback if Firestore rules for new collections are not yet deployed
-      results[name] = [];
+      results[name] = name === "orders" ? null : [];
       emit();
     }));
   const stops = [...coreStops, ...extraStops];
@@ -199,7 +203,7 @@ export async function updatePack(id, changes, codes) {
   const ref = doc(db,"packages",id);
   await runTransaction(db,async tx=>{
     const current = (await tx.get(ref)).data();
-    if (!current || current.sold) throw Error("Este paquete ya no está disponible.");
+    if (!current || current.sold || current.reservedOrderId) throw Error("Este paquete ya no está disponible.");
     const next = {...current,...allowed};
     const tag = current.tag;
     if (!tag || tag.key !== codeKey(next.cut) || tag.series !== seriesKey(next.lot,tag.abbr)) {
@@ -209,7 +213,11 @@ export async function updatePack(id, changes, codes) {
   });
 }
 export async function deletePack(id) {
-  await deleteDoc(doc(db,"packages",id));
+  await runTransaction(db,async tx=>{
+    const ref=doc(db,"packages",id), p=(await tx.get(ref)).data();
+    if(!p || p.sold || p.reservedOrderId) throw Error("El paquete no está disponible.");
+    tx.delete(ref);
+  });
 }
 export async function createIntake(intake) {
   const payload = {
@@ -294,3 +302,25 @@ export function importDispatch(dispatch) {
   return recordDispatch(db, auth.currentUser.uid, dispatch);
 }
 
+
+export async function createOrder(raw) {
+  const ref=await addDoc(collection(db,"orders"),{...orderInput(raw),createdAt:serverTimestamp(),operator:auth.currentUser.uid});
+  return ref.id;
+}
+export async function applyOrder(id,action) {
+  const ref=doc(db,"orders",id), saleRef=doc(collection(db,"sales"));
+  return runTransaction(db,async tx=>{
+    const snap=await tx.get(ref);
+    if(!snap.exists()) throw Error("No se encontró el pedido.");
+    const order={...snap.data(),id};
+    const ids=[...new Set([...Object.keys(order.allocations),...(action.packageId?[action.packageId]:[])])];
+    const refs=ids.map(id=>doc(db,"packages",id));
+    const snapshots=await Promise.all(refs.map(r=>tx.get(r)));
+    const packs=snapshots.filter(s=>s.exists()).map(s=>({...s.data(),id:s.id}));
+    const {next,updates,sale}=changeOrder(order,packs,{...action,saleId:saleRef.id});
+    tx.update(ref,{allocations:next.allocations,status:next.status,...(sale?{saleId:saleRef.id}:{}),updatedAt:serverTimestamp()});
+    for(const p of updates) tx.update(doc(db,"packages",p.id),{reservedOrderId:p.reservedOrderId,...(sale?{sold:true,saleId:saleRef.id}:{})});
+    if(sale) tx.set(saleRef,{...sale,date:serverTimestamp(),operator:auth.currentUser.uid});
+    return sale;
+  });
+}
