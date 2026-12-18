@@ -12,6 +12,7 @@
       <button data-view="Panel"><i data-icon="panel"></i><span>Panel del día</span></button>
       <button data-view="Inventario"><i data-icon="box"></i><span>Inventario</span></button>
       <button data-view="Lotes"><i data-icon="layers"></i><span>Lotes</span></button>
+      <button data-view="Pedidos"><i data-icon="ticket"></i><span>Pedidos</span></button>
       <button data-view="Caja"><i data-icon="scan"></i><span>Caja</span><span class="nav-badge" id="cartBadge" hidden>0</span></button>
       <button data-view="Ventas"><i data-icon="ticket"></i><span>Ventas</span></button>
       <button data-view="Auditoría"><i data-icon="scale"></i><span>Auditoría mensual</span></button>
@@ -36,11 +37,13 @@
             <button id="openCatalog" hidden>Catálogo de cortes</button>
             <button id="startIntake" hidden>＋ Ingreso de proveedor</button>
             <button id="startImport" hidden>Importar salida de granja</button>
+            <button id="newOrder" class="gold" hidden>＋ Nuevo pedido</button>
             <button id="receive" class="gold">＋ Recibir paquete</button>
           </div>
         </section>
         <div id="metrics" aria-label="Indicadores"></div>
         <div id="overview"></div>
+        <section id="ordersPanel" hidden><div class="panel"><label>Buscar pedidos<input type="search" id="orderSearch" placeholder="Cliente, corte o fecha"></label></div><div id="orderList"></div></section>
         <section id="monthlyAudit" class="panel" hidden>
           <form id="auditGate">
             <h2>Acceso a la auditoría</h2>
@@ -85,6 +88,13 @@
 
   <div id="toast" role="status" aria-live="polite" hidden></div>
 
+  <dialog id="orderDialog" class="dialog-wide"><form id="orderForm"><h2>Nuevo pedido</h2>
+      <div class="pair"><label>Nombre del cliente<input name="customer" maxlength="100" required></label><label>Teléfono<input name="phone" maxlength="40" type="tel"></label></div>
+      <div class="pair"><label>Entrega<select name="deliveryType"><option value="pickup">Recoge en tienda</option><option value="delivery">A domicilio</option></select></label><label>Fecha de entrega<input name="dueDate" type="date" required></label></div>
+      <label id="orderAddress" hidden>Dirección<input name="address" maxlength="300"></label>
+      <label>Observaciones<input name="notes" maxlength="300"></label><datalist id="orderCuts"></datalist>
+      <div id="orderLines"></div><button type="button" id="addOrderLine">＋ Agregar pieza</button>
+      <p id="orderError" role="alert"></p><footer><button type="button" data-close="orderDialog">Cancelar</button><button class="gold" type="submit">Guardar pedido</button></footer></form></dialog>
   <dialog id="dispatchDialog">
     <form id="dispatchForm">
       <h2>Importar salida de granja</h2>
