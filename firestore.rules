@@ -149,7 +149,51 @@ service cloud.firestore {
         p.price is number && p.price > 0 &&
         p.weight is number && p.weight > 0;
     }
+    match /orders/{id} {
+      function validOrder(d) {
+        return d.customer is string && d.customer.size() > 0 && d.customer.size() <= 100 &&
+          d.phone is string && d.phone.size() <= 40 && d.deliveryType in ['pickup','delivery'] &&
+          d.address is string && d.address.size() <= 300 && (d.deliveryType == 'pickup' || d.address.size() > 0) &&
+          d.dueDate.matches('[0-9]{4}-[0-9]{2}-[0-9]{2}') && d.notes is string && d.notes.size() <= 300 &&
+          d.lines is list && d.lines.size() > 0 && d.lines.size() <= 20 &&
+          d.allocations is map && d.allocations.size() <= 15;
+      }
+      allow read: if staff();
+      allow create: if staff() && validOrder(request.resource.data) &&
+        request.resource.data.keys().hasOnly(['customer','phone','deliveryType','address','dueDate','notes','lines','allocations','status','createdAt','operator']) &&
+        request.resource.data.status == 'open' && request.resource.data.allocations.size() == 0 &&
+        request.resource.data.createdAt == request.time && request.resource.data.operator == request.auth.uid;
+      allow update: if staff() && resource.data.status == 'open' && validOrder(request.resource.data) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['allocations','status','updatedAt','saleId']) &&
+        request.resource.data.updatedAt == request.time &&
+        ((request.resource.data.status == 'open' && !('saleId' in request.resource.data)) ||
+         (request.resource.data.status == 'cancelled' && request.resource.data.allocations.size() == 0 && !('saleId' in request.resource.data)) ||
+         (request.resource.data.status == 'completed' && request.resource.data.allocations == resource.data.allocations &&
+          request.resource.data.allocations.size() > 0 &&
+          !exists(/databases/$(database)/documents/sales/$(request.resource.data.saleId)) &&
+          getAfter(/databases/$(database)/documents/sales/$(request.resource.data.saleId)).data.ids.toSet() == resource.data.allocations.keys().toSet()));
+    }
     match /packages/{id} {
+      function orderAfter(orderId) {
+        return getAfter(/databases/$(database)/documents/orders/$(orderId)).data;
+      }
+      allow update: if staff() && !resource.data.sold && !request.resource.data.sold &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reservedOrderId']) &&
+        ((resource.data.get('reservedOrderId',null) == null && request.resource.data.reservedOrderId is string &&
+          orderAfter(request.resource.data.reservedOrderId).status == 'open' &&
+          id in orderAfter(request.resource.data.reservedOrderId).allocations &&
+          orderAfter(request.resource.data.reservedOrderId).updatedAt == request.time) ||
+         (resource.data.get('reservedOrderId',null) is string && request.resource.data.reservedOrderId == null &&
+          !(id in orderAfter(resource.data.reservedOrderId).allocations) &&
+          orderAfter(resource.data.reservedOrderId).updatedAt == request.time));
+      allow update: if staff() && !resource.data.sold && resource.data.get('reservedOrderId',null) is string &&
+        request.resource.data.sold == true && request.resource.data.reservedOrderId == null &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reservedOrderId','sold','saleId']) &&
+        orderAfter(resource.data.reservedOrderId).status == 'completed' &&
+        orderAfter(resource.data.reservedOrderId).updatedAt == request.time &&
+        orderAfter(resource.data.reservedOrderId).saleId == request.resource.data.saleId &&
+        id in orderAfter(resource.data.reservedOrderId).allocations &&
+        id in getAfter(/databases/$(database)/documents/sales/$(request.resource.data.saleId)).data.ids;
       allow update: if staff() && resource.data.sold == true && request.resource.data.sold == false &&
         !('saleId' in request.resource.data) &&
         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['sold','saleId']) &&
@@ -163,11 +207,11 @@ service cloud.firestore {
         request.resource.data.keys().hasAll(['animal','cut','lot','weight','price','expiry','receivedAt','sold']) &&
         validPackageFields(request.resource.data) &&
         request.resource.data.receivedAt == request.time && request.resource.data.sold == false;
-      allow update: if staff() && !resource.data.sold && request.resource.data.sold == true &&
+      allow update: if staff() && !resource.data.sold && resource.data.get('reservedOrderId',null) == null && request.resource.data.sold == true &&
         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['sold','saleId']) &&
         !exists(/databases/$(database)/documents/sales/$(request.resource.data.saleId)) &&
         id in getAfter(/databases/$(database)/documents/sales/$(request.resource.data.saleId)).data.ids;
-      allow update: if inventoryEditor() && resource.data.sold == false && request.resource.data.sold == false &&
+      allow update: if inventoryEditor() && resource.data.get('reservedOrderId',null) == null && resource.data.sold == false && request.resource.data.sold == false &&
         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['animal','cut','lot','weight','price','expiry','tag']) &&
         ((request.resource.data.tag == resource.data.get('tag',null) && request.resource.data.lot.upper() == resource.data.lot.upper()) ||
           validTag(request.resource.data,id)) &&
@@ -175,7 +219,7 @@ service cloud.firestore {
         (!('idSalida' in resource.data) && !('idIntake' in resource.data) || (
           request.resource.data.animal == resource.data.animal && request.resource.data.lot == resource.data.lot
         ));
-      allow delete: if staff() && !resource.data.sold;
+      allow delete: if staff() && !resource.data.sold && resource.data.get('reservedOrderId',null) == null;
     }
     match /sales/{id} {
       allow update: if staff() && !('voidedAt' in resource.data) &&
