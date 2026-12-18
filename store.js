@@ -28,7 +28,7 @@ export const COMMON_CUTS = {
   Res: DEFAULT_CATALOG.filter(c => c.animal === "Res").map(c => c.cut)
 };
 
-export const emptyStore = () => ({packs:[], sales:[], dispatches:[], intakes:[], catalog:[], codes:{}, series:{}});
+export const emptyStore = () => ({packs:[], orders:[], sales:[], dispatches:[], intakes:[], catalog:[], codes:{}, series:{}});
 
 const folioKey = value => String(value ?? "").trim().toUpperCase();
 
@@ -227,10 +227,10 @@ export function lotMetrics(source, packs) {
   };
 }
 
-export function checkout(packs, ids, method) {
+export function checkout(packs, ids, method, orderId = null) {
   if (!ids.length || new Set(ids).size !== ids.length) throw Error("Revisa los paquetes de la venta.");
   const items = ids.map(id => packs.find(p => p.id === id));
-  if (items.some(p => !p || p.sold)) throw Error("Un paquete ya se vendió. Revisa la venta antes de cobrar.");
+  if (items.some(p => !p || p.sold || (p.reservedOrderId && p.reservedOrderId !== orderId))) throw Error("Un paquete ya se vendió. Revisa la venta antes de cobrar.");
   return {ids, method, total:Math.round(sum(items, amount)*100)/100};
 }
 
