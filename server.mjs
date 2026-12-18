@@ -4,7 +4,7 @@ import {dirname, extname, join} from "node:path";
 import {fileURLToPath} from "node:url";
 
 const root = dirname(fileURLToPath(import.meta.url));
-const publicFiles = ["index.html","app.js","store.js","views.js","barcode.js","cloud.js","dispatch.js","dispatch-write.js",
+const publicFiles = ["index.html","app.js","orders.js","store.js","views.js","barcode.js","cloud.js","dispatch.js","dispatch-write.js",
   "monthly.js","firebase-web.json","styles.css","assets/cortes.jpg","assets/don-guerra.png"];
 const routes = new Map(publicFiles.map(name=>[name,name]));
 for (const product of ["app","auth","firestore"]) {
