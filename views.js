@@ -242,7 +242,7 @@ export function intakeDetail(intake, packs = []) {
 export function lotTable(items, dispatches, allPacks, intakes = []) {
   const rows = [];
   function addRow(lot, animal, packs, {dispatch = null, intake = null} = {}) {
-    const left = packs.filter(p=>!p.sold);
+    const left = packs.filter(p=>!p.sold && !p.reservedOrderId);
     const source = dispatch || intake || null;
     const m = lotMetrics(source, packs);
     const action = dispatch
@@ -265,7 +265,7 @@ export function lotTable(items, dispatches, allPacks, intakes = []) {
     rows.push('<tr>'+
       '<td><b>'+esc(lot)+'</b>'+closedBadge+'<small>'+esc(origin)+'</small></td>'+
       '<td>'+received+'</td>'+
-      '<td class="num">'+pounds(m.availableLb)+'<small>'+left.length+' paquetes</small></td>'+
+      '<td class="num">'+pounds(left.reduce((n,p)=>n+p.weight,0))+'<small>'+left.length+' paquetes</small></td>'+
       '<td class="num"><b>'+money(m.soldGTQ)+'</b>'+soldSub+'</td>'+
       '<td class="num"><button class="btn-sm" '+action+'>'+(source?"Abrir recepción":"Ver paquetes")+'</button></td>'+
     '</tr>');
@@ -296,7 +296,7 @@ export function packageTable(items, isCaja, cart, canEdit = true) {
     ["Corte / especie","Código / lote","Vence",{label:"Peso / precio",num:true},{label:"Importe",num:true},""],
     items.map(p => {
       const rowCls = p.sold ? ' class="is-sold"' : '';
-      const actions = p.sold
+      const actions = p.reservedOrderId ? '<span class="badge badge-warn">Apartado</span> <button class="btn-sm" data-pack="'+esc(p.id)+'">Etiqueta</button>' : p.sold
         ? '<button class="btn-sm" data-pack="'+esc(p.id)+'">Reimprimir</button>'
         : '<div class="row-actions">'+
             '<button class="btn-sm" data-pack="'+esc(p.id)+'" title="Ver etiqueta">Etiqueta</button>'+
@@ -340,7 +340,7 @@ export function cartPanel(selected, cart, method, cashInput, busy, blocked) {
   const valid = selected.filter(Boolean);
   const total = Math.round(sum(valid, amount) * 100) / 100;
   const totalWeight = sum(valid, p => p.weight);
-  const unavailable = selected.some(p => !p || p.sold);
+  const unavailable = selected.some(p => !p || p.sold || p.reservedOrderId);
   const expired = valid.filter(p => expiryInfo(p.expiry).state === "expired");
   const cashVal = cashInput === "" ? null : Number(cashInput);
   const change = cashVal !== null && Number.isFinite(cashVal) ? Math.round((cashVal - total) * 100) / 100 : null;
